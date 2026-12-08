@@ -112,20 +112,6 @@ class _LoginScreenState extends State<LoginScreen> {
     });
   }
 
-  String _extractNameFromEmail(String email) {
-    final localPart = email.split('@').first.trim();
-    if (localPart.isEmpty || localPart.toLowerCase().contains('alimiana')) {
-      return '';
-    }
-    final words = localPart
-        .replaceAll(RegExp(r'[._-]+'), ' ')
-        .split(' ')
-        .where((w) => w.isNotEmpty)
-        .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
-        .toList();
-    return words.join(' ');
-  }
-
   Future<void> _openForgotPassword() async {
     final c = widget.controller;
     final updatedEmail = await Navigator.of(context).push<String>(
@@ -145,15 +131,17 @@ class _LoginScreenState extends State<LoginScreen> {
         _passwordController.clear();
         _errorMessage = null;
         _infoMessage = c.t(
-          'Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru Anda.',
-          'Password updated successfully. Please sign in with your new password.',
+          'Tautan pemulihan kata sandi telah dikirim. Silakan cek email Anda lalu masuk dengan kata sandi baru.',
+          'Password reset link has been sent. Please check your email and sign in with your new password.',
         );
       });
     }
   }
 
-  void _handleSubmit() {
+  Future<void> _handleSubmit() async {
     final c = widget.controller;
+    if (c.isAuthLoading) return;
+
     final name = _nameController.text.trim();
     final email = _emailController.text.trim();
     final identityNumber = _identityNumberController.text.trim();
@@ -185,8 +173,8 @@ class _LoginScreenState extends State<LoginScreen> {
         setState(() {
           _infoMessage = null;
           _errorMessage = c.t(
-            'Nomor identitas wajib diisi.',
-            'Identity number is required.',
+            'Nomor identitas (NIM/NIDN) wajib diisi.',
+            'Identity number (NIM/NIDN) is required.',
           );
         });
         return;
@@ -222,18 +210,23 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
-      LocalAuthCredentialsStore.registerAccount(
-        email: email,
-        password: password,
-        role: _selectedRole,
-        name: name,
-      );
-
       setState(() {
         _errorMessage = null;
         _infoMessage = null;
       });
-      c.login(role: _selectedRole, name: name, isRegister: true);
+
+      final error = await c.signUpWithEmail(
+        name: name,
+        email: email,
+        identityNumber: identityNumber,
+        password: password,
+        role: _selectedRole,
+      );
+
+      if (!mounted) return;
+      if (error != null) {
+        setState(() => _errorMessage = error);
+      }
     } else {
       if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
         setState(() {
@@ -266,42 +259,37 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
-      final storedAccount = LocalAuthCredentialsStore.findAccount(email);
-      if (storedAccount != null && storedAccount.password != password) {
-        setState(() {
-          _infoMessage = null;
-          _errorMessage = c.t(
-            'Kata sandi salah. Periksa kembali atau klik "Lupa kata sandi?".',
-            'Incorrect password. Please try again or click "Forgot password?".',
-          );
-        });
-        return;
-      }
-
-      final resolvedRole = storedAccount?.role ?? AppRole.mahasiswa;
-      final resolvedName =
-          (storedAccount != null && storedAccount.name.isNotEmpty)
-          ? storedAccount.name
-          : _extractNameFromEmail(email);
-
       setState(() {
         _errorMessage = null;
         _infoMessage = null;
       });
-      c.login(role: resolvedRole, name: resolvedName, isRegister: false);
+
+      final error = await c.signInWithEmail(email: email, password: password);
+
+      if (!mounted) return;
+      if (error != null) {
+        setState(() => _errorMessage = error);
+      }
     }
   }
 
-  void _handleGoogleLogin() {
+  Future<void> _handleGoogleLogin() async {
+    final c = widget.controller;
+    if (c.isAuthLoading) return;
+
     setState(() {
       _errorMessage = null;
       _infoMessage = null;
     });
-    widget.controller.login(
-      role: _isRegisterMode ? _selectedRole : AppRole.mahasiswa,
-      name: '',
-      isRegister: false,
+
+    final error = await c.signInWithGoogle(
+      defaultRole: _isRegisterMode ? _selectedRole : AppRole.mahasiswa,
     );
+
+    if (!mounted) return;
+    if (error != null) {
+      setState(() => _errorMessage = error);
+    }
   }
 
   Widget _fieldLabel(String text) {
@@ -348,7 +336,7 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Widget _buildIdentityTypeField(bool isEn) {
+  Widget _buildRoleSelectorField(bool isEn) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -389,7 +377,10 @@ class _LoginScreenState extends State<LoginScreen> {
           ],
           onChanged: (role) {
             if (role != null) {
-              setState(() => _selectedRole = role);
+              setState(() {
+                _selectedRole = role;
+                _errorMessage = null;
+              });
             }
           },
         ),
@@ -398,6 +389,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildIdentityNumberField(bool isEn) {
+    final isMahasiswa = _selectedRole == AppRole.mahasiswa;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -407,9 +399,7 @@ class _LoginScreenState extends State<LoginScreen> {
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.next,
           decoration: _inputDecoration(
-            hint: _selectedRole == AppRole.mahasiswa
-                ? (isEn ? 'Example: 23051204018' : 'Contoh: 23051204018')
-                : (isEn ? 'Example: 0014088902' : 'Contoh: 0014088902'),
+            hint: isMahasiswa ? 'Contoh: 23051204018' : 'Contoh: 0014088902',
           ),
         ),
       ],
@@ -419,129 +409,525 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final isEn = c.isEnglish;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isMobile = screenWidth < 600;
-    const double maxFormWidth = 470;
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final isEn = c.isEnglish;
+        final isLoading = c.isAuthLoading;
+        final isMobile = MediaQuery.of(context).size.width < 600;
+        const double maxFormWidth = 460;
 
-    return Scaffold(
-      backgroundColor: AppColors.primary,
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned(
-                    top: isMobile ? -40 : -35,
-                    right: isMobile ? -35 : -25,
-                    child: Container(
-                      width: isMobile ? 200 : 240,
-                      height: isMobile ? 200 : 240,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          width: 1.5,
-                        ),
-                      ),
-                    ),
+        return Scaffold(
+          backgroundColor: AppColors.bgCanvas,
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: isMobile
+                        ? const BorderRadius.vertical(
+                            bottom: Radius.circular(28),
+                          )
+                        : BorderRadius.zero,
                   ),
-                  Positioned(
-                    top: isMobile ? -5 : 10,
-                    right: isMobile ? 5 : 22,
-                    child: Container(
-                      width: isMobile ? 120 : 145,
-                      height: isMobile ? 120 : 145,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withValues(alpha: 0.05),
-                      ),
-                    ),
-                  ),
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: maxFormWidth),
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          isMobile ? 20 : 0,
-                          isMobile ? 18 : 26,
-                          isMobile ? 20 : 0,
-                          isMobile ? 26 : 32,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: maxFormWidth,
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const BrandLogo(
-                                  size: BrandLogoSize.md,
-                                  inverted: true,
-                                ),
-                                InkWell(
-                                  onTap: c.toggleLanguage,
-                                  borderRadius: BorderRadius.circular(999),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 7,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.10,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            isMobile ? 20 : 0,
+                            20,
+                            isMobile ? 20 : 0,
+                            28,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const BrandLogo(
+                                    size: BrandLogoSize.md,
+                                    inverted: true,
+                                  ),
+                                  InkWell(
+                                    onTap: c.toggleLanguage,
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 7,
                                       ),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
+                                      decoration: BoxDecoration(
                                         color: Colors.white.withValues(
-                                          alpha: 0.25,
+                                          alpha: 0.10,
                                         ),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(
-                                          Icons.language_rounded,
-                                          size: 16,
-                                          color: Colors.white,
+                                        borderRadius: BorderRadius.circular(
+                                          999,
                                         ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          isEn ? 'EN' : 'ID',
-                                          style: GoogleFonts.plusJakartaSans(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
-                                            color: Colors.white,
+                                        border: Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: 0.25,
                                           ),
                                         ),
-                                      ],
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.language_rounded,
+                                            size: 16,
+                                            color: Colors.white,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            isEn ? 'EN' : 'ID',
+                                            style: GoogleFonts.plusJakartaSans(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 22),
+                              Text(
+                                isEn
+                                    ? 'Master IT materials'
+                                    : 'Kuasai materi IT',
+                                style: GoogleFonts.plusJakartaSans(
+                                  fontSize: 25,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.5,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                isEn
+                                    ? 'Learn with clearer direction. Progress and quizzes saved automatically.'
+                                    : 'Belajar lebih terarah. Progres dan kuis tersimpan otomatis.',
+                                style: GoogleFonts.dmSans(
+                                  fontSize: 13.5,
+                                  height: 1.45,
+                                  color: Colors.white.withValues(alpha: 0.9),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: maxFormWidth),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        isMobile ? 16 : 0,
+                        24,
+                        isMobile ? 16 : 0,
+                        36,
+                      ),
+                      child: Container(
+                        width: double.infinity,
+                        padding: EdgeInsets.all(isMobile ? 20 : 24),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF0F172A)
+                                  .withValues(alpha: 0.04),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: _AuthTabButton(
+                                      label: isEn ? 'Sign In' : 'Masuk',
+                                      isActive: !_isRegisterMode,
+                                      onTap: () => _switchMode(false),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: _AuthTabButton(
+                                      label: isEn ? 'Sign Up' : 'Daftar',
+                                      isActive: _isRegisterMode,
+                                      onTap: () => _switchMode(true),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+
+                            if (_infoMessage != null) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF0FDFA),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFF99F6E4),
+                                  ),
+                                ),
+                                child: Text(
+                                  _infoMessage!,
+                                  style: GoogleFonts.dmSans(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: const Color(0xFF0F766E),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+
+                            if (_errorMessage != null) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFFFECACA),
+                                  ),
+                                ),
+                                child: Text(
+                                  _errorMessage!,
+                                  style: GoogleFonts.dmSans(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: const Color(0xFFDC2626),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+
+                            if (_isRegisterMode) ...[
+                              _fieldLabel(isEn ? 'Full name' : 'Nama lengkap'),
+                              TextField(
+                                controller: _nameController,
+                                textInputAction: TextInputAction.next,
+                                decoration: _inputDecoration(
+                                  hint: isEn ? 'Your name' : 'Nama kamu',
+                                  prefixIcon: Icons.person_outline_rounded,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+
+                            _fieldLabel('Email'),
+                            TextField(
+                              controller: _emailController,
+                              keyboardType: TextInputType.emailAddress,
+                              textInputAction: TextInputAction.next,
+                              decoration: _inputDecoration(
+                                hint: 'nama@gmail.com',
+                                prefixIcon: Icons.mail_outline_rounded,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+
+                            if (_isRegisterMode) ...[
+                              if (isMobile) ...[
+                                _buildRoleSelectorField(isEn),
+                                const SizedBox(height: 16),
+                                _buildIdentityNumberField(isEn),
+                              ] else
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: _buildRoleSelectorField(isEn),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: _buildIdentityNumberField(isEn),
+                                    ),
+                                  ],
+                                ),
+                              const SizedBox(height: 16),
+                            ],
+
+                            _fieldLabel(isEn ? 'Password' : 'Kata sandi'),
+                            TextField(
+                              controller: _passwordController,
+                              obscureText: _obscurePassword,
+                              textInputAction: _isRegisterMode
+                                  ? TextInputAction.next
+                                  : TextInputAction.done,
+                              onSubmitted: (_) {
+                                if (!_isRegisterMode) _handleSubmit();
+                              },
+                              decoration: _inputDecoration(
+                                hint: isEn
+                                    ? 'Enter password'
+                                    : 'Masukkan kata sandi',
+                                prefixIcon: Icons.lock_outline_rounded,
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscurePassword
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                    size: 19,
+                                    color: const Color(0xFF94A3B8),
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _obscurePassword = !_obscurePassword,
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                            if (!_isRegisterMode) ...[
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: _openForgotPassword,
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  child: Text(
+                                    isEn
+                                        ? 'Forgot password?'
+                                        : 'Lupa kata sandi?',
+                                    style: GoogleFonts.dmSans(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.primary,
                                     ),
                                   ),
                                 ),
-                              ],
-                            ),
-                            SizedBox(height: isMobile ? 22 : 26),
-                            Text(
-                              isEn ? 'Master IT materials' : 'Kuasai materi IT',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: isMobile ? 24 : 26,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.5,
-                                color: Colors.white,
+                              ),
+                            ],
+
+                            if (_isRegisterMode) ...[
+                              const SizedBox(height: 16),
+                              _fieldLabel(
+                                isEn
+                                    ? 'Confirm password'
+                                    : 'Konfirmasi kata sandi',
+                              ),
+                              TextField(
+                                controller: _confirmPasswordController,
+                                obscureText: _obscureConfirmPassword,
+                                textInputAction: TextInputAction.done,
+                                onSubmitted: (_) => _handleSubmit(),
+                                decoration: _inputDecoration(
+                                  hint: isEn
+                                      ? 'Repeat password'
+                                      : 'Ulangi kata sandi',
+                                  prefixIcon: Icons.lock_outline_rounded,
+                                  suffixIcon: IconButton(
+                                    icon: Icon(
+                                      _obscureConfirmPassword
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                      size: 19,
+                                      color: const Color(0xFF94A3B8),
+                                    ),
+                                    onPressed: () => setState(
+                                      () => _obscureConfirmPassword =
+                                          !_obscureConfirmPassword,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: Checkbox(
+                                      value: _agreedToTerms,
+                                      activeColor: AppColors.primary,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      onChanged: (v) => setState(
+                                        () => _agreedToTerms = v ?? false,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: RichText(
+                                      text: TextSpan(
+                                        style: GoogleFonts.dmSans(
+                                          fontSize: 12.5,
+                                          height: 1.4,
+                                          color: const Color(0xFF64748B),
+                                        ),
+                                        children: [
+                                          TextSpan(
+                                            text: isEn
+                                                ? 'I agree to the '
+                                                : 'Saya menyetujui ',
+                                          ),
+                                          TextSpan(
+                                            text: isEn
+                                                ? 'Terms & Conditions'
+                                                : 'Syarat & Ketentuan',
+                                            recognizer: _termsRecognizer,
+                                            style: const TextStyle(
+                                              color: AppColors.primary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          TextSpan(
+                                            text: isEn ? ' and ' : ' serta ',
+                                          ),
+                                          TextSpan(
+                                            text: isEn
+                                                ? 'Privacy Policy'
+                                                : 'Kebijakan Privasi',
+                                            recognizer: _privacyRecognizer,
+                                            style: const TextStyle(
+                                              color: AppColors.primary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+
+                            const SizedBox(height: 20),
+                            SizedBox(
+                              height: 48,
+                              child: ElevatedButton(
+                                onPressed: isLoading ? null : _handleSubmit,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.primary,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: isLoading
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : Text(
+                                        _isRegisterMode
+                                            ? (isEn
+                                                  ? 'Create Account'
+                                                  : 'Daftar Sekarang')
+                                            : (isEn ? 'Sign In' : 'Masuk'),
+                                        style: GoogleFonts.plusJakartaSans(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              isEn
-                                  ? 'Learn with clearer direction. Progress and quizzes saved automatically.'
-                                  : 'Belajar lebih terarah. Progres dan kuis tersimpan otomatis.',
-                              style: GoogleFonts.dmSans(
-                                fontSize: 13.5,
-                                height: 1.45,
-                                color: Colors.white.withValues(alpha: 0.9),
+
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Divider(color: Color(0xFFE2E8F0)),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Text(
+                                    isEn ? 'or' : 'atau',
+                                    style: GoogleFonts.dmSans(
+                                      fontSize: 12,
+                                      color: const Color(0xFF94A3B8),
+                                    ),
+                                  ),
+                                ),
+                                const Expanded(
+                                  child: Divider(color: Color(0xFFE2E8F0)),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            SizedBox(
+                              height: 46,
+                              child: OutlinedButton.icon(
+                                onPressed: isLoading
+                                    ? null
+                                    : _handleGoogleLogin,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF0F172A),
+                                  side: const BorderSide(
+                                    color: Color(0xFFE2E8F0),
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.g_mobiledata_rounded,
+                                  size: 24,
+                                  color: Color(0xFFEA4335),
+                                ),
+                                label: Text(
+                                  isEn
+                                      ? 'Continue with Google'
+                                      : 'Lanjutkan dengan Google',
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -549,446 +935,12 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: AppColors.bgCanvas,
-                  borderRadius: isMobile
-                      ? const BorderRadius.vertical(top: Radius.circular(28))
-                      : BorderRadius.zero,
                 ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: maxFormWidth),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        isMobile ? 16 : 0,
-                        isMobile ? 20 : 32,
-                        isMobile ? 16 : 0,
-                        isMobile ? 28 : 40,
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: double.infinity,
-                            padding: EdgeInsets.all(isMobile ? 20 : 24),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(22),
-                              border: Border.all(
-                                color: const Color(0xFFE2E8F0),
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(0xFF0F172A)
-                                      .withValues(alpha: 0.03),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 6),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF1F5F9),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: _AuthTabButton(
-                                          label: isEn ? 'Sign In' : 'Masuk',
-                                          isActive: !_isRegisterMode,
-                                          onTap: () => _switchMode(false),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: _AuthTabButton(
-                                          label: isEn ? 'Sign Up' : 'Daftar',
-                                          isActive: _isRegisterMode,
-                                          onTap: () => _switchMode(true),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                if (_infoMessage != null) ...[
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFF0FDFA),
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: const Color(0xFF99F6E4),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.check_circle_outline_rounded,
-                                          size: 17,
-                                          color: AppColors.primary,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            _infoMessage!,
-                                            style: GoogleFonts.dmSans(
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w500,
-                                              color: const Color(0xFF0F766E),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                if (_errorMessage != null) ...[
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFEF2F2),
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: const Color(0xFFFECACA),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      _errorMessage!,
-                                      style: GoogleFonts.dmSans(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w500,
-                                        color: const Color(0xFFDC2626),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                if (_isRegisterMode) ...[
-                                  _fieldLabel(
-                                    isEn ? 'Full name' : 'Nama lengkap',
-                                  ),
-                                  TextField(
-                                    controller: _nameController,
-                                    textInputAction: TextInputAction.next,
-                                    decoration: _inputDecoration(
-                                      hint: isEn ? 'Your name' : 'Nama kamu',
-                                      prefixIcon: Icons.person_outline_rounded,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                _fieldLabel('Email'),
-                                TextField(
-                                  controller: _emailController,
-                                  keyboardType: TextInputType.emailAddress,
-                                  textInputAction: TextInputAction.next,
-                                  decoration: _inputDecoration(
-                                    hint: 'nama@gmail.com',
-                                    prefixIcon: Icons.mail_outline_rounded,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                if (_isRegisterMode) ...[
-                                  if (isMobile) ...[
-                                    _buildIdentityTypeField(isEn),
-                                    const SizedBox(height: 16),
-                                    _buildIdentityNumberField(isEn),
-                                  ] else
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                          child: _buildIdentityTypeField(isEn),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: _buildIdentityNumberField(
-                                            isEn,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  const SizedBox(height: 16),
-                                ],
-                                _fieldLabel(isEn ? 'Password' : 'Kata sandi'),
-                                TextField(
-                                  controller: _passwordController,
-                                  obscureText: _obscurePassword,
-                                  textInputAction: _isRegisterMode
-                                      ? TextInputAction.next
-                                      : TextInputAction.done,
-                                  onSubmitted: (_) {
-                                    if (!_isRegisterMode) _handleSubmit();
-                                  },
-                                  decoration: _inputDecoration(
-                                    hint: isEn
-                                        ? 'Enter password'
-                                        : 'Masukkan kata sandi',
-                                    prefixIcon: Icons.lock_outline_rounded,
-                                    suffixIcon: IconButton(
-                                      icon: Icon(
-                                        _obscurePassword
-                                            ? Icons.visibility_outlined
-                                            : Icons.visibility_off_outlined,
-                                        size: 19,
-                                        color: const Color(0xFF64748B),
-                                      ),
-                                      onPressed: () {
-                                        setState(() {
-                                          _obscurePassword = !_obscurePassword;
-                                        });
-                                      },
-                                    ),
-                                  ),
-                                ),
-                                if (!_isRegisterMode) ...[
-                                  const SizedBox(height: 6),
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton(
-                                      onPressed: _openForgotPassword,
-                                      style: TextButton.styleFrom(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 4,
-                                          vertical: 4,
-                                        ),
-                                        minimumSize: Size.zero,
-                                        tapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
-                                      ),
-                                      child: Text(
-                                        isEn
-                                            ? 'Forgot password?'
-                                            : 'Lupa kata sandi?',
-                                        style: GoogleFonts.plusJakartaSans(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppColors.primary,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                if (_isRegisterMode) ...[
-                                  const SizedBox(height: 16),
-                                  _fieldLabel(
-                                    isEn
-                                        ? 'Confirm password'
-                                        : 'Konfirmasi kata sandi',
-                                  ),
-                                  TextField(
-                                    controller: _confirmPasswordController,
-                                    obscureText: _obscureConfirmPassword,
-                                    textInputAction: TextInputAction.done,
-                                    onSubmitted: (_) => _handleSubmit(),
-                                    decoration: _inputDecoration(
-                                      hint: isEn
-                                          ? 'Re-enter password'
-                                          : 'Ulangi kata sandi',
-                                      prefixIcon: Icons.verified_user_outlined,
-                                      suffixIcon: IconButton(
-                                        icon: Icon(
-                                          _obscureConfirmPassword
-                                              ? Icons.visibility_outlined
-                                              : Icons.visibility_off_outlined,
-                                          size: 19,
-                                          color: const Color(0xFF64748B),
-                                        ),
-                                        onPressed: () {
-                                          setState(() {
-                                            _obscureConfirmPassword =
-                                                !_obscureConfirmPassword;
-                                          });
-                                        },
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 22,
-                                        height: 22,
-                                        child: Checkbox(
-                                          value: _agreedToTerms,
-                                          activeColor: AppColors.primary,
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                          side: const BorderSide(
-                                            color: Color(0xFF94A3B8),
-                                            width: 1.4,
-                                          ),
-                                          onChanged: (val) {
-                                            setState(() {
-                                              _agreedToTerms = val ?? false;
-                                            });
-                                          },
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: RichText(
-                                          text: TextSpan(
-                                            style: GoogleFonts.dmSans(
-                                              fontSize: 12.5,
-                                              height: 1.45,
-                                              color: const Color(0xFF475569),
-                                            ),
-                                            children: [
-                                              TextSpan(
-                                                text: isEn
-                                                    ? 'I agree to the '
-                                                    : 'Saya menyetujui ',
-                                              ),
-                                              TextSpan(
-                                                text: isEn
-                                                    ? 'Terms & Conditions'
-                                                    : 'Syarat & Ketentuan',
-                                                recognizer: _termsRecognizer,
-                                                style: const TextStyle(
-                                                  color: AppColors.primary,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                              TextSpan(
-                                                text: isEn ? ' and ' : ' dan ',
-                                              ),
-                                              TextSpan(
-                                                text: isEn
-                                                    ? 'Privacy Policy'
-                                                    : 'Kebijakan Privasi',
-                                                recognizer: _privacyRecognizer,
-                                                style: const TextStyle(
-                                                  color: AppColors.primary,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                              const TextSpan(text: '.'),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                                const SizedBox(height: 20),
-                                SizedBox(
-                                  height: 48,
-                                  child: ElevatedButton(
-                                    onPressed: _handleSubmit,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.primary,
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      _isRegisterMode
-                                          ? (isEn
-                                                ? 'Create Account'
-                                                : 'Buat Akun')
-                                          : (isEn ? 'Sign In' : 'Masuk'),
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Row(
-                                  children: [
-                                    const Expanded(
-                                      child: Divider(color: Color(0xFFE2E8F0)),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                      ),
-                                      child: Text(
-                                        isEn ? 'or' : 'atau',
-                                        style: GoogleFonts.dmSans(
-                                          fontSize: 12,
-                                          color: const Color(0xFF94A3B8),
-                                        ),
-                                      ),
-                                    ),
-                                    const Expanded(
-                                      child: Divider(color: Color(0xFFE2E8F0)),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 16),
-                                SizedBox(
-                                  height: 46,
-                                  child: OutlinedButton.icon(
-                                    onPressed: _handleGoogleLogin,
-                                    icon: const Icon(
-                                      Icons.g_mobiledata_rounded,
-                                      size: 24,
-                                      color: Color(0xFF0F172A),
-                                    ),
-                                    label: Text(
-                                      isEn
-                                          ? 'Continue with Google'
-                                          : 'Lanjutkan dengan Google',
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFF0F172A),
-                                      ),
-                                    ),
-                                    style: OutlinedButton.styleFrom(
-                                      backgroundColor: Colors.white,
-                                      side: const BorderSide(
-                                        color: Color(0xFFE2E8F0),
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1029,7 +981,7 @@ class _AuthTabButton extends StatelessWidget {
             label,
             style: GoogleFonts.plusJakartaSans(
               fontSize: 13.5,
-              fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+              fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
               color: isActive
                   ? const Color(0xFF0F172A)
                   : const Color(0xFF64748B),

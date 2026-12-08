@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../data/initial_data.dart';
@@ -9,9 +12,13 @@ import '../models/discussion_item.dart';
 import '../models/user_profile.dart';
 
 class TechfiyController extends ChangeNotifier {
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
   bool isEnglish = false;
   ThemeMode themeMode = ThemeMode.light;
   bool showSplash = true;
+  bool isAuthLoading = false;
   UserProfile? currentUser;
 
   final List<CourseChapter> chapters = [];
@@ -19,12 +26,74 @@ class TechfiyController extends ChangeNotifier {
   final List<ActivityLog> activities = [];
 
   Timer? _splashTimer;
+  StreamSubscription<User?>? _authSub;
 
   TechfiyController() {
     setChapters(InitialTechfiyData.chapters());
     setDiscussions(InitialTechfiyData.discussions());
     setActivities(InitialTechfiyData.activities());
     startSplash();
+    _listenAuthChanges();
+  }
+
+  Future<Map<String, dynamic>?> _findPreRegisteredUser(String email) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.isEmpty) return null;
+
+    final byEmailDoc = await _firestore
+        .collection('users')
+        .doc(cleanEmail)
+        .get();
+    if (byEmailDoc.exists && byEmailDoc.data() != null) {
+      return byEmailDoc.data();
+    }
+
+    final query = await _firestore
+        .collection('users')
+        .where('email', isEqualTo: cleanEmail)
+        .limit(1)
+        .get();
+    if (query.docs.isNotEmpty) {
+      return query.docs.first.data();
+    }
+    return null;
+  }
+
+  void _listenAuthChanges() {
+    _authSub = _auth.authStateChanges().listen((firebaseUser) async {
+      if (firebaseUser == null) {
+        if (currentUser != null && !currentUser!.id.startsWith('user_')) {
+          currentUser = null;
+          notifyListeners();
+        }
+        return;
+      }
+
+      if (currentUser?.id == firebaseUser.uid) return;
+
+      try {
+        final doc = await _firestore
+            .collection('users')
+            .doc(firebaseUser.uid)
+            .get();
+        if (doc.exists && doc.data() != null) {
+          currentUser = UserProfile.fromMap(doc.data()!);
+          notifyListeners();
+        } else if (firebaseUser.email != null) {
+          final preReg = await _findPreRegisteredUser(firebaseUser.email!);
+          if (preReg != null) {
+            currentUser = UserProfile.fromMap({
+              ...preReg,
+              'id': firebaseUser.uid,
+              'email': firebaseUser.email,
+            });
+            notifyListeners();
+          }
+        }
+      } catch (_) {
+        // Abaikan jika offline sementara; proses login akan mengisi currentUser
+      }
+    });
   }
 
   void startSplash({Duration duration = const Duration(milliseconds: 1400)}) {
@@ -48,6 +117,7 @@ class TechfiyController extends ChangeNotifier {
   @override
   void dispose() {
     _splashTimer?.cancel();
+    _authSub?.cancel();
     super.dispose();
   }
 
@@ -63,6 +133,336 @@ class TechfiyController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ===========================================================================
+  // FIREBASE AUTHENTICATION & FIRESTORE USER SYNC
+  // ===========================================================================
+
+  Future<String?> signUpWithEmail({
+    required String name,
+    required String email,
+    required String identityNumber,
+    required String password,
+    required AppRole role,
+  }) async {
+    final cleanName = name.trim();
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanIdentity = identityNumber.trim();
+
+    isAuthLoading = true;
+    notifyListeners();
+
+    try {
+      // Cek apakah Admin sudah mulai mengisi daftar NIM di koleksi allowed_nim
+      if (role == AppRole.mahasiswa) {
+        final anyWhitelist = await _firestore
+            .collection('allowed_nim')
+            .limit(1)
+            .get();
+        if (anyWhitelist.docs.isNotEmpty) {
+          final nimDoc = await _firestore
+              .collection('allowed_nim')
+              .doc(cleanIdentity)
+              .get();
+          if (!nimDoc.exists) {
+            return t(
+              'NIM $cleanIdentity belum terdaftar oleh Admin. Hubungi Admin untuk mendaftarkan NIM Anda.',
+              'NIM $cleanIdentity is not registered by Admin yet. Please contact Admin.',
+            );
+          }
+          final data = nimDoc.data();
+          if (data != null && data['isClaimed'] == true) {
+            return t(
+              'NIM $cleanIdentity sudah digunakan oleh akun lain.',
+              'NIM $cleanIdentity has already been claimed by another account.',
+            );
+          }
+        }
+      }
+
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: cleanEmail,
+        password: password,
+      );
+
+      final uid = credential.user!.uid;
+      await credential.user!.updateDisplayName(cleanName);
+
+      // Jika Admin sebelumnya sudah membuatkan data role untuk email ini, hormati role dari Admin
+      final preReg = await _findPreRegisteredUser(cleanEmail);
+      AppRole resolvedRole = role;
+      if (preReg != null && preReg['role'] != null) {
+        resolvedRole = AppRole.values.firstWhere(
+          (r) => r.name == preReg['role'].toString(),
+          orElse: () => role,
+        );
+      }
+
+      final profile = UserProfile(
+        id: uid,
+        name: cleanName,
+        email: cleanEmail,
+        identityNumber: cleanIdentity,
+        role: resolvedRole,
+        xp: 50,
+      );
+
+      await _firestore.collection('users').doc(uid).set({
+        ...profile.toMap(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      // Hapus dokumen sementara berbasis email jika sebelumnya dibuat oleh Admin
+      if (preReg != null) {
+        await _firestore
+            .collection('users')
+            .doc(cleanEmail)
+            .delete()
+            .catchError((_) {});
+      }
+
+      // Tandai NIM sebagai sudah diklaim jika ada di koleksi allowed_nim
+      if (resolvedRole == AppRole.mahasiswa && cleanIdentity.isNotEmpty) {
+        final nimRef = _firestore.collection('allowed_nim').doc(cleanIdentity);
+        final nimSnap = await nimRef.get();
+        if (nimSnap.exists) {
+          await nimRef.update({
+            'isClaimed': true,
+            'claimedByUid': uid,
+            'claimedEmail': cleanEmail,
+            'claimedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      currentUser = profile;
+      _recordActivity(
+        type: ActivityType.profileUpdated,
+        titleId:
+            'Mendaftar akun ${profile.roleLabel(isEnglish: false)} ($cleanName)',
+        titleEn:
+            'Registered ${profile.roleLabel(isEnglish: true)} account ($cleanName)',
+      );
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _mapFirebaseAuthError(e);
+    } catch (e) {
+      return t(
+        'Terjadi kesalahan saat mendaftar: $e',
+        'An error occurred during sign up: $e',
+      );
+    } finally {
+      isAuthLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String?> signInWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+
+    isAuthLoading = true;
+    notifyListeners();
+
+    try {
+      final credential = await _auth.signInWithEmailAndPassword(
+        email: cleanEmail,
+        password: password,
+      );
+
+      final uid = credential.user!.uid;
+      final userRef = _firestore.collection('users').doc(uid);
+      final doc = await userRef.get();
+
+      if (doc.exists && doc.data() != null) {
+        currentUser = UserProfile.fromMap(doc.data()!);
+      } else {
+        final preReg = await _findPreRegisteredUser(cleanEmail);
+        final fallbackName =
+            preReg?['name']?.toString().trim().isNotEmpty == true
+            ? preReg!['name'].toString().trim()
+            : (credential.user?.displayName?.trim().isNotEmpty == true
+                  ? credential.user!.displayName!.trim()
+                  : cleanEmail.split('@').first);
+
+        final resolvedRole = preReg != null && preReg['role'] != null
+            ? AppRole.values.firstWhere(
+                (r) => r.name == preReg['role'].toString(),
+                orElse: () => AppRole.mahasiswa,
+              )
+            : AppRole.mahasiswa;
+
+        final profile = UserProfile(
+          id: uid,
+          name: fallbackName,
+          email: cleanEmail,
+          role: resolvedRole,
+          xp: 120,
+        );
+        await userRef.set({
+          ...profile.toMap(),
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (preReg != null) {
+          await _firestore
+              .collection('users')
+              .doc(cleanEmail)
+              .delete()
+              .catchError((_) {});
+        }
+        currentUser = profile;
+      }
+
+      _recordActivity(
+        type: ActivityType.profileUpdated,
+        titleId:
+            'Masuk sebagai ${currentUser!.roleLabel(isEnglish: false)} (${currentUser!.name})',
+        titleEn:
+            'Logged in as ${currentUser!.roleLabel(isEnglish: true)} (${currentUser!.name})',
+      );
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _mapFirebaseAuthError(e);
+    } catch (e) {
+      return t('Gagal masuk ke akun: $e', 'Failed to sign in: $e');
+    } finally {
+      isAuthLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String?> signInWithGoogle({
+    AppRole defaultRole = AppRole.mahasiswa,
+  }) async {
+    isAuthLoading = true;
+    notifyListeners();
+
+    try {
+      final provider = GoogleAuthProvider();
+      final credential = kIsWeb
+          ? await _auth.signInWithPopup(provider)
+          : await _auth.signInWithProvider(provider);
+
+      final firebaseUser = credential.user;
+      if (firebaseUser == null) {
+        return t('Login Google dibatalkan.', 'Google sign-in was cancelled.');
+      }
+
+      final uid = firebaseUser.uid;
+      final cleanEmail = (firebaseUser.email ?? '').trim().toLowerCase();
+      final userRef = _firestore.collection('users').doc(uid);
+      final doc = await userRef.get();
+
+      if (doc.exists && doc.data() != null) {
+        currentUser = UserProfile.fromMap(doc.data()!);
+      } else {
+        final preReg = await _findPreRegisteredUser(cleanEmail);
+        final displayName =
+            preReg?['name']?.toString().trim().isNotEmpty == true
+            ? preReg!['name'].toString().trim()
+            : (firebaseUser.displayName?.trim().isNotEmpty == true
+                  ? firebaseUser.displayName!.trim()
+                  : (cleanEmail.split('@').first.isNotEmpty
+                        ? cleanEmail.split('@').first
+                        : 'Pengguna Google'));
+
+        final resolvedRole = preReg != null && preReg['role'] != null
+            ? AppRole.values.firstWhere(
+                (r) => r.name == preReg['role'].toString(),
+                orElse: () => defaultRole,
+              )
+            : defaultRole;
+
+        final profile = UserProfile(
+          id: uid,
+          name: displayName,
+          email: cleanEmail,
+          role: resolvedRole,
+          xp: 120,
+        );
+
+        await userRef.set({
+          ...profile.toMap(),
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (preReg != null && cleanEmail.isNotEmpty) {
+          await _firestore
+              .collection('users')
+              .doc(cleanEmail)
+              .delete()
+              .catchError((_) {});
+        }
+        currentUser = profile;
+      }
+
+      _recordActivity(
+        type: ActivityType.profileUpdated,
+        titleId:
+            'Masuk via Google sebagai ${currentUser!.roleLabel(isEnglish: false)} (${currentUser!.name})',
+        titleEn:
+            'Signed in via Google as ${currentUser!.roleLabel(isEnglish: true)} (${currentUser!.name})',
+      );
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _mapFirebaseAuthError(e);
+    } catch (e) {
+      return t('Login Google gagal: $e', 'Google sign-in failed: $e');
+    } finally {
+      isAuthLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String?> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim());
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _mapFirebaseAuthError(e);
+    } catch (e) {
+      return t(
+        'Gagal mengirim email reset kata sandi: $e',
+        'Failed to send password reset email: $e',
+      );
+    }
+  }
+
+  String _mapFirebaseAuthError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'user-not-found':
+      case 'invalid-credential':
+      case 'wrong-password':
+        return t(
+          'Email atau kata sandi salah. Periksa kembali atau klik "Lupa kata sandi?".',
+          'Incorrect email or password. Please try again or click "Forgot password?".',
+        );
+      case 'email-already-in-use':
+        return t(
+          'Email ini sudah terdaftar. Silakan pindah ke tab Masuk.',
+          'This email is already registered. Please switch to the Sign In tab.',
+        );
+      case 'weak-password':
+        return t(
+          'Kata sandi terlalu lemah (minimal 6 karakter).',
+          'Password is too weak (minimum 6 characters).',
+        );
+      case 'invalid-email':
+        return t('Format email tidak valid.', 'Invalid email format.');
+      case 'network-request-failed':
+        return t(
+          'Koneksi internet terputus. Periksa jaringan Anda.',
+          'Network connection failed. Please check your internet.',
+        );
+      default:
+        return e.message ?? t('Autentikasi gagal.', 'Authentication failed.');
+    }
+  }
+
+  /// Tetap dipertahankan agar kompatibel jika ada pemanggilan lama
   void login({
     required AppRole role,
     required String name,
@@ -101,7 +501,7 @@ class TechfiyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void logout() {
+  Future<void> logout() async {
     if (currentUser != null) {
       _recordActivity(
         type: ActivityType.profileUpdated,
@@ -111,7 +511,67 @@ class TechfiyController extends ChangeNotifier {
     }
     currentUser = null;
     notifyListeners();
+    try {
+      await _auth.signOut();
+    } catch (_) {}
   }
+
+  // ===========================================================================
+  // ADMIN MANAGEMENT (NIM WHITELIST & USER ROLES)
+  // ===========================================================================
+
+  Future<String?> addAllowedNim({
+    required String nim,
+    String studentName = '',
+    AppRole role = AppRole.mahasiswa,
+  }) async {
+    final cleanNim = nim.trim();
+    if (cleanNim.isEmpty) {
+      return t('NIM wajib diisi.', 'NIM is required.');
+    }
+    try {
+      await _firestore.collection('allowed_nim').doc(cleanNim).set({
+        'nim': cleanNim,
+        'name': studentName.trim(),
+        'role': role.name,
+        'isClaimed': false,
+        'addedBy': currentUser?.id ?? 'admin',
+        'createdAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      return null;
+    } catch (e) {
+      return t('Gagal menyimpan NIM: $e', 'Failed to save NIM: $e');
+    }
+  }
+
+  Future<void> removeAllowedNim(String nim) async {
+    await _firestore.collection('allowed_nim').doc(nim.trim()).delete();
+  }
+
+  Future<void> updateUserRole({
+    required String uid,
+    required AppRole newRole,
+  }) async {
+    await _firestore.collection('users').doc(uid).update({
+      'role': newRole.name,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> streamAllowedNims() {
+    return _firestore
+        .collection('allowed_nim')
+        .orderBy('createdAt', descending: true)
+        .snapshots();
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> streamAllUsers() {
+    return _firestore.collection('users').snapshots();
+  }
+
+  // ===========================================================================
+  // XP, CHAPTERS, DISCUSSIONS & ACTIVITIES
+  // ===========================================================================
 
   void addXp(int amount, {required String titleId, required String titleEn}) {
     if (currentUser != null) {
@@ -119,6 +579,7 @@ class TechfiyController extends ChangeNotifier {
           ? 0
           : currentUser!.xp + amount;
       currentUser = currentUser!.copyWith(xp: nextXp);
+      _syncUserXpToFirestore(nextXp);
     }
     _recordActivity(
       type: ActivityType.lessonCompleted,
@@ -126,6 +587,16 @@ class TechfiyController extends ChangeNotifier {
       titleEn: amount > 0 ? '$titleEn (+$amount XP)' : titleEn,
     );
     notifyListeners();
+  }
+
+  void _syncUserXpToFirestore(int nextXp) {
+    final uid = currentUser?.id;
+    if (uid == null || uid.startsWith('user_')) return;
+    _firestore
+        .collection('users')
+        .doc(uid)
+        .update({'xp': nextXp, 'updatedAt': FieldValue.serverTimestamp()})
+        .catchError((_) {});
   }
 
   void setChapters(List<CourseChapter> newChapters) {
@@ -178,15 +649,31 @@ class TechfiyController extends ChangeNotifier {
             ),
           ];
 
+    final chapterId =
+        'chapter_${nextNumber}_${DateTime.now().millisecondsSinceEpoch}';
+
     chapters.add(
       CourseChapter(
-        id: 'chapter_${nextNumber}_${DateTime.now().millisecondsSinceEpoch}',
+        id: chapterId,
         chapterNumber: nextNumber,
         titleId: cleanId,
         titleEn: cleanEn,
         topics: topics,
       ),
     );
+
+    _firestore
+        .collection('chapters')
+        .doc(chapterId)
+        .set({
+          'id': chapterId,
+          'chapterNumber': nextNumber,
+          'titleId': cleanId,
+          'titleEn': cleanEn,
+          'createdBy': currentUser?.id ?? '',
+          'createdAt': FieldValue.serverTimestamp(),
+        })
+        .catchError((_) {});
 
     _recordActivity(
       type: ActivityType.chapterAdded,
@@ -224,6 +711,7 @@ class TechfiyController extends ChangeNotifier {
           ? 0
           : currentUser!.xp + deltaXp;
       currentUser = currentUser!.copyWith(xp: nextXp);
+      _syncUserXpToFirestore(nextXp);
     }
 
     _recordActivity(
@@ -248,11 +736,12 @@ class TechfiyController extends ChangeNotifier {
     final authorRole = currentUser != null
         ? currentUser!.roleLabel(isEnglish: isEnglish)
         : (isEnglish ? 'Member' : 'Anggota');
+    final postId = 'disc_${DateTime.now().millisecondsSinceEpoch}';
 
     discussions.insert(
       0,
       DiscussionPost(
-        id: 'disc_${DateTime.now().millisecondsSinceEpoch}',
+        id: postId,
         authorName: authorName,
         authorRoleLabel: authorRole,
         title: cleanTitle,
@@ -260,6 +749,20 @@ class TechfiyController extends ChangeNotifier {
         createdAtLabel: _nowLabel(),
       ),
     );
+
+    _firestore
+        .collection('discussions')
+        .doc(postId)
+        .set({
+          'id': postId,
+          'authorId': currentUser?.id ?? '',
+          'authorName': authorName,
+          'authorRoleLabel': authorRole,
+          'title': cleanTitle,
+          'message': cleanMessage,
+          'createdAt': FieldValue.serverTimestamp(),
+        })
+        .catchError((_) {});
 
     _recordActivity(
       type: ActivityType.discussionPosted,
@@ -319,6 +822,6 @@ class TechfiyController extends ChangeNotifier {
     final now = DateTime.now();
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
-    return 'Aktivitas Umum • ${now.day}/${now.month} $hh:$mm';
+    return 'Aktivitas Umum â€¢ ${now.day}/${now.month} $hh:$mm';
   }
 }

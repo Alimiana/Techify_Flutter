@@ -1,3 +1,5 @@
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -5,6 +7,15 @@ import '../../data/curriculum_data.dart';
 import '../../state/history_navigation_service.dart';
 import '../../state/techfiy_controller.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/techfiy_skeleton.dart';
+
+Map<String, dynamic> _docMap(DocumentSnapshot doc) {
+  final raw = doc.data();
+  if (raw is Map) {
+    return raw.map((k, v) => MapEntry(k.toString(), v));
+  }
+  return {};
+}
 
 extension _CurriculumAssignmentSafeExt on CurriculumAssignment {
   String get safeDueDateId {
@@ -40,6 +51,38 @@ extension _CurriculumAssignmentSafeExt on CurriculumAssignment {
   }
 }
 
+class _MergedCourseItem {
+  final String? firestoreDocId;
+  final String code;
+  final String titleId;
+  final String titleEn;
+  final String lecturer;
+  final int sks;
+  final int semester;
+  final String description;
+  final IconData icon;
+  final Color accentColor;
+  final Color softBgColor;
+  final CurriculumCourse? localCourse;
+
+  const _MergedCourseItem({
+    this.firestoreDocId,
+    required this.code,
+    required this.titleId,
+    required this.titleEn,
+    required this.lecturer,
+    this.sks = 3,
+    this.semester = 3,
+    this.description = '',
+    required this.icon,
+    required this.accentColor,
+    required this.softBgColor,
+    this.localCourse,
+  });
+
+  bool get isBuiltIn => localCourse != null;
+}
+
 class MateriScreen extends StatefulWidget {
   final TechfiyController controller;
   final bool openAssignmentsDirectly;
@@ -59,46 +102,22 @@ class MateriScreen extends StatefulWidget {
 }
 
 class _MateriScreenState extends State<MateriScreen> {
-  CurriculumCourse? _selectedCourse;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
+  _MergedCourseItem? _selectedItem;
   CurriculumChapter? _selectedChapter;
   CurriculumAssignment? _selectedAssignment;
   int _selectedTab = 0; // 0 = Modul Bab, 1 = Tugas
+  bool _initialSelectionHandled = false;
 
   final TextEditingController _answerController = TextEditingController();
   final TextEditingController _linkController = TextEditingController();
-  final Map<String, String> _savedNotes = <String, String>{};
-  final Map<String, String> _savedLinks = <String, String>{};
-  final Map<String, String> _savedAttachments = <String, String>{};
-  final Map<String, String> _savedTimestamps = <String, String>{};
+  final Map<String, String> _savedNotes = {};
+  final Map<String, String> _savedLinks = {};
+  final Map<String, String> _savedAttachments = {};
+  final Map<String, String> _savedTimestamps = {};
   String? _selectedFileName;
-
-  @override
-  void initState() {
-    super.initState();
-    final courses = CurriculumRepository.courses;
-    if (courses.isEmpty) return;
-
-    if (widget.initialCourseCode != null) {
-      final matchedCourse = courses.firstWhere(
-        (c) => c.code.toLowerCase() == widget.initialCourseCode!.toLowerCase(),
-        orElse: () => courses.first,
-      );
-      _selectedCourse = matchedCourse;
-
-      if (widget.openAssignmentsDirectly) {
-        _selectedTab = 1;
-      } else if (widget.initialChapterNumber != null) {
-        final matchedChapter = matchedCourse.chapters.firstWhere(
-          (ch) => ch.number == widget.initialChapterNumber,
-          orElse: () => matchedCourse.chapters.first,
-        );
-        _selectedChapter = matchedChapter;
-      }
-    } else if (widget.openAssignmentsDirectly) {
-      _selectedCourse = courses.first;
-      _selectedTab = 1;
-    }
-  }
+  bool _isPickingFile = false;
 
   @override
   void dispose() {
@@ -107,21 +126,179 @@ class _MateriScreenState extends State<MateriScreen> {
     super.dispose();
   }
 
-  void _openChapterReader(CurriculumCourse course, CurriculumChapter chapter) {
+  List<_MergedCourseItem> _mergeCourses(List<QueryDocumentSnapshot> cloudDocs) {
+    final localCourses = CurriculumRepository.courses;
+    final usedCloudIds = <String>{};
+    final result = <_MergedCourseItem>[];
+
+    // 1. Gabungkan mata kuliah bawaan dengan pembaruan dari Firestore (Dosen/SKS/Judul)
+    for (final local in localCourses) {
+      QueryDocumentSnapshot? matchedDoc;
+      for (final doc in cloudDocs) {
+        final d = _docMap(doc);
+        final cloudCode = (d['code'] ?? '').toString().trim().toLowerCase();
+        final cloudTitle = (d['title'] ?? '').toString().trim().toLowerCase();
+        if ((cloudCode.isNotEmpty && cloudCode == local.code.toLowerCase()) ||
+            (cloudTitle.isNotEmpty &&
+                (cloudTitle == local.titleId.toLowerCase() ||
+                    cloudTitle == local.titleEn.toLowerCase()))) {
+          matchedDoc = doc;
+          usedCloudIds.add(doc.id);
+          break;
+        }
+      }
+
+      if (matchedDoc != null) {
+        final d = _docMap(matchedDoc);
+        final cloudTitle = (d['title'] ?? '').toString().trim();
+        final cloudLecturer = (d['lecturerName'] ?? '').toString().trim();
+        result.add(
+          _MergedCourseItem(
+            firestoreDocId: matchedDoc.id,
+            code: (d['code'] ?? local.code).toString(),
+            titleId: cloudTitle.isNotEmpty ? cloudTitle : local.titleId,
+            titleEn: cloudTitle.isNotEmpty ? cloudTitle : local.titleEn,
+            lecturer: cloudLecturer.isNotEmpty
+                ? cloudLecturer
+                : local.lecturer,
+            sks: (d['sks'] as num?)?.toInt() ?? 3,
+            semester: (d['semester'] as num?)?.toInt() ?? 3,
+            description: (d['description'] ?? '').toString(),
+            icon: local.icon,
+            accentColor: local.accentColor,
+            softBgColor: local.softBgColor,
+            localCourse: local,
+          ),
+        );
+      } else {
+        result.add(
+          _MergedCourseItem(
+            code: local.code,
+            titleId: local.titleId,
+            titleEn: local.titleEn,
+            lecturer: local.lecturer,
+            icon: local.icon,
+            accentColor: local.accentColor,
+            softBgColor: local.softBgColor,
+            localCourse: local,
+          ),
+        );
+      }
+    }
+
+    // 2. Tambahkan mata kuliah baru yang dibuat Admin di Firestore
+    const palette = [
+      (Color(0xFF0D9488), Color(0xFFCCFBF1)),
+      (Color(0xFF0284C7), Color(0xFFE0F2FE)),
+      (Color(0xFF7C3AED), Color(0xFFF3E8FF)),
+      (Color(0xFFD97706), Color(0xFFFEF3C7)),
+    ];
+
+    int colorIdx = 0;
+    for (final doc in cloudDocs) {
+      if (usedCloudIds.contains(doc.id)) continue;
+      final d = _docMap(doc);
+      final title = (d['title'] ?? 'Mata Kuliah').toString();
+      final code = (d['code'] ?? 'MK').toString();
+      final lecturer = (d['lecturerName'] ?? 'Dosen Pengampu').toString();
+      final pair = palette[colorIdx % palette.length];
+      colorIdx++;
+
+      result.add(
+        _MergedCourseItem(
+          firestoreDocId: doc.id,
+          code: code,
+          titleId: title,
+          titleEn: title,
+          lecturer: lecturer,
+          sks: (d['sks'] as num?)?.toInt() ?? 3,
+          semester: (d['semester'] as num?)?.toInt() ?? 3,
+          description: (d['description'] ?? '').toString(),
+          icon: Icons.menu_book_rounded,
+          accentColor: pair.$1,
+          softBgColor: pair.$2,
+        ),
+      );
+    }
+
+    return result;
+  }
+
+  void _applyInitialSelectionIfNeeded(List<_MergedCourseItem> mergedCourses) {
+    if (_initialSelectionHandled || mergedCourses.isEmpty) return;
+    _initialSelectionHandled = true;
+
+    if (widget.initialCourseCode != null) {
+      final matched = mergedCourses.firstWhere(
+        (c) => c.code.toLowerCase() == widget.initialCourseCode!.toLowerCase(),
+        orElse: () => mergedCourses.first,
+      );
+      _selectedItem = matched;
+
+      if (widget.openAssignmentsDirectly) {
+        _selectedTab = 1;
+      } else if (widget.initialChapterNumber != null &&
+          matched.localCourse != null &&
+          matched.localCourse!.chapters.isNotEmpty) {
+        final matchedChapter = matched.localCourse!.chapters.firstWhere(
+          (ch) => ch.number == widget.initialChapterNumber,
+          orElse: () => matched.localCourse!.chapters.first,
+        );
+        _selectedChapter = matchedChapter;
+      }
+    } else if (widget.openAssignmentsDirectly) {
+      _selectedItem = mergedCourses.first;
+      _selectedTab = 1;
+    }
+  }
+
+  // XP otomatis bertambah saat materi diklik/dibuka
+  void _openChapterReader(
+    _MergedCourseItem item,
+    CurriculumCourse course,
+    CurriculumChapter chapter,
+  ) {
+    final isEn = widget.controller.isEnglish;
+    final firstTimeRead = !chapter.isRead;
+    final titleId =
+        'Menyelesaikan Bab ${chapter.number}: ${chapter.titleId} (${item.titleId})';
+    final titleEn =
+        'Completed Chapter ${chapter.number}: ${chapter.titleEn} (${item.titleEn})';
+
     HistoryNavigationService.registerTarget(
-      titleId:
-          'Menyelesaikan Bab ${chapter.number}: ${chapter.titleId} (${course.titleId})',
-      titleEn:
-          'Completed Chapter ${chapter.number}: ${chapter.titleEn} (${course.titleEn})',
+      titleId: titleId,
+      titleEn: titleEn,
       target: HistoryNavigationTarget(
         type: HistoryTargetType.materiChapter,
-        courseCode: course.code,
+        courseCode: item.code,
         chapterNumber: chapter.number,
       ),
     );
+
     setState(() {
+      chapter.isRead = true;
       _selectedChapter = chapter;
     });
+
+    if (firstTimeRead) {
+      widget.controller.addXp(25, titleId: titleId, titleEn: titleEn);
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: AppColors.primary,
+          content: Text(
+            isEn
+                ? 'Material opened! +25 XP earned automatically'
+                : 'Materi dibuka! +25 XP otomatis ditambahkan',
+            style: GoogleFonts.dmSans(
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    }
   }
 
   void _openAssignmentDetail(CurriculumAssignment assignment) {
@@ -133,8 +310,77 @@ class _MateriScreenState extends State<MateriScreen> {
     });
   }
 
+  Future<void> _pickAttachmentFromDevice() async {
+    if (_isPickingFile) return;
+    final isEn = widget.controller.isEnglish;
+
+    setState(() => _isPickingFile = true);
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const [
+          'pdf',
+          'doc',
+          'docx',
+          'zip',
+          'rar',
+          'png',
+          'jpg',
+          'jpeg',
+        ],
+      );
+
+      if (result == null || result.isEmpty) return;
+
+      final file = result.first;
+
+      if (!mounted) return;
+      setState(() {
+        _selectedFileName = file.name;
+      });
+
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: AppColors.primary,
+          content: Text(
+            isEn
+                ? 'File attached: ${file.name}'
+                : 'Berkas terlampir: ${file.name}',
+            style: GoogleFonts.dmSans(
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFFDC2626),
+          content: Text(
+            isEn
+                ? 'Failed to open device file picker: $e'
+                : 'Gagal membuka pemilih berkas perangkat: $e',
+            style: GoogleFonts.dmSans(
+              fontWeight: FontWeight.w500,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingFile = false);
+      }
+    }
+  }
+
   void _submitAssignment(
-    CurriculumCourse course,
+    _MergedCourseItem item,
     CurriculumAssignment assignment,
   ) {
     final isEn = widget.controller.isEnglish;
@@ -147,8 +393,13 @@ class _MateriScreenState extends State<MateriScreen> {
           behavior: SnackBarBehavior.floating,
           backgroundColor: const Color(0xFFDC2626),
           content: Text(
-            isEn ? 'Please fill in notes, a link, or attach a file first.' : 'Isi catatan jawaban, tautan, atau lampirkan berkas terlebih dahulu.',
-            style: GoogleFonts.dmSans(fontWeight: FontWeight.w500),
+            isEn
+                ? 'Please fill in notes, a link, or attach a file first.'
+                : 'Isi catatan jawaban, tautan, atau lampirkan berkas terlebih dahulu.',
+            style: GoogleFonts.dmSans(
+              fontWeight: FontWeight.w500,
+              color: Colors.white,
+            ),
           ),
         ),
       );
@@ -157,16 +408,16 @@ class _MateriScreenState extends State<MateriScreen> {
 
     final firstSubmission = !assignment.isSubmitted;
     final titleId =
-        'Mengumpulkan tugas: ${assignment.titleId} (${course.titleId})';
+        'Mengumpulkan tugas: ${assignment.titleId} (${item.titleId})';
     final titleEn =
-        'Submitted assignment: ${assignment.titleEn} (${course.titleEn})';
+        'Submitted assignment: ${assignment.titleEn} (${item.titleEn})';
 
     HistoryNavigationService.registerTarget(
       titleId: titleId,
       titleEn: titleEn,
       target: HistoryNavigationTarget(
         type: HistoryTargetType.tugasDetail,
-        courseCode: course.code,
+        courseCode: item.code,
       ),
     );
 
@@ -180,6 +431,8 @@ class _MateriScreenState extends State<MateriScreen> {
       }
       if (_selectedFileName != null) {
         _savedAttachments[assignment.id] = _selectedFileName!;
+      } else {
+        _savedAttachments.remove(assignment.id);
       }
       _savedTimestamps[assignment.id] = isEn
           ? 'Submitted just now'
@@ -202,7 +455,10 @@ class _MateriScreenState extends State<MateriScreen> {
               : (isEn
                     ? 'Assignment submission updated!'
                     : 'Pengumpulan tugas berhasil diperbarui!'),
-          style: GoogleFonts.dmSans(fontWeight: FontWeight.w600),
+          style: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
         ),
       ),
     );
@@ -223,79 +479,117 @@ class _MateriScreenState extends State<MateriScreen> {
         ? AppColors.darkTextSecondary
         : const Color(0xFF64748B);
 
-    Widget activeView;
-    if (_selectedCourse == null) {
-      activeView = _buildCourseListOverview(
-        isEn: isEn,
-        isDark: isDark,
-        isMobile: isMobile,
-        surfaceColor: surfaceColor,
-        borderColor: borderColor,
-        titleColor: titleColor,
-        subColor: subColor,
-      );
-    } else if (_selectedChapter != null) {
-      activeView = _buildChapterReaderPage(
-        course: _selectedCourse!,
-        chapter: _selectedChapter!,
-        isEn: isEn,
-        isDark: isDark,
-        isMobile: isMobile,
-        surfaceColor: surfaceColor,
-        borderColor: borderColor,
-        titleColor: titleColor,
-        subColor: subColor,
-      );
-    } else if (_selectedAssignment != null) {
-      activeView = _buildAssignmentDetailView(
-        course: _selectedCourse!,
-        assignment: _selectedAssignment!,
-        isEn: isEn,
-        isDark: isDark,
-        isMobile: isMobile,
-        surfaceColor: surfaceColor,
-        borderColor: borderColor,
-        titleColor: titleColor,
-        subColor: subColor,
-      );
-    } else {
-      activeView = _buildCourseDetailView(
-        course: _selectedCourse!,
-        isEn: isEn,
-        isDark: isDark,
-        isMobile: isMobile,
-        surfaceColor: surfaceColor,
-        borderColor: borderColor,
-        titleColor: titleColor,
-        subColor: subColor,
-      );
-    }
-
     return Container(
       color: isDark ? AppColors.darkBgCanvas : AppColors.bgCanvas,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          isMobile ? 16 : 28,
-          isMobile ? 16 : 24,
-          isMobile ? 16 : 28,
-          36,
-        ),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: _selectedCourse == null ? 980 : 880,
+      child: StreamBuilder<QuerySnapshot>(
+        stream: _firestore.collection('courses').snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData) {
+            return const TechfiyListSkeleton(itemCount: 4);
+          }
+
+          final cloudDocs = snapshot.data?.docs ?? [];
+          final mergedCourses = _mergeCourses(cloudDocs);
+          _applyInitialSelectionIfNeeded(mergedCourses);
+
+          _MergedCourseItem? activeItem;
+          if (_selectedItem != null) {
+            activeItem = mergedCourses.firstWhere(
+              (c) =>
+                  c.code == _selectedItem!.code &&
+                  c.titleId == _selectedItem!.titleId,
+              orElse: () => _selectedItem!,
+            );
+          }
+
+          Widget activeView;
+          if (activeItem == null) {
+            activeView = _buildCourseListOverview(
+              courses: mergedCourses,
+              isEn: isEn,
+              isDark: isDark,
+              isMobile: isMobile,
+              surfaceColor: surfaceColor,
+              borderColor: borderColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            );
+          } else if (!activeItem.isBuiltIn) {
+            activeView = _buildCloudCourseDetailView(
+              item: activeItem,
+              isEn: isEn,
+              isDark: isDark,
+              isMobile: isMobile,
+              surfaceColor: surfaceColor,
+              borderColor: borderColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            );
+          } else if (_selectedChapter != null) {
+            activeView = _buildChapterReaderPage(
+              item: activeItem,
+              chapter: _selectedChapter!,
+              isEn: isEn,
+              isDark: isDark,
+              isMobile: isMobile,
+              surfaceColor: surfaceColor,
+              borderColor: borderColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            );
+          } else if (_selectedAssignment != null) {
+            activeView = _buildAssignmentDetailView(
+              item: activeItem,
+              assignment: _selectedAssignment!,
+              isEn: isEn,
+              isDark: isDark,
+              isMobile: isMobile,
+              surfaceColor: surfaceColor,
+              borderColor: borderColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            );
+          } else {
+            activeView = _buildCourseDetailView(
+              item: activeItem,
+              course: activeItem.localCourse!,
+              isEn: isEn,
+              isDark: isDark,
+              isMobile: isMobile,
+              surfaceColor: surfaceColor,
+              borderColor: borderColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              isMobile ? 16 : 28,
+              isMobile ? 16 : 24,
+              isMobile ? 16 : 28,
+              36,
             ),
-            child: activeView,
-          ),
-        ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: activeItem == null ? 980 : 880,
+                ),
+                child: activeView,
+              ),
+            ),
+          );
+        },
       ),
     );
   }
 
   // =========================================================================
-  // 1. DAFTAR 6 MATA KULIAH
+  // 1. DAFTAR MATA KULIAH (SINKRON DENGAN FIRESTORE ADMIN)
   // =========================================================================
   Widget _buildCourseListOverview({
+    required List<_MergedCourseItem> courses,
     required bool isEn,
     required bool isDark,
     required bool isMobile,
@@ -304,13 +598,12 @@ class _MateriScreenState extends State<MateriScreen> {
     required Color titleColor,
     required Color subColor,
   }) {
-    final courses = CurriculumRepository.courses;
-
-    Widget buildCourseCard(CurriculumCourse course, int index) {
-      final totalBab = course.chapters.length;
-      final doneBab = course.completedChaptersCount;
+    Widget buildCourseCard(_MergedCourseItem item, int index) {
+      final local = item.localCourse;
+      final totalBab = local?.chapters.length ?? 0;
+      final doneBab = local?.completedChaptersCount ?? 0;
       final ratio = totalBab == 0 ? 0.0 : doneBab / totalBab;
-      final taskCount = course.assignments.length;
+      final taskCount = local?.assignments.length ?? 0;
 
       return Material(
         color: surfaceColor,
@@ -325,7 +618,7 @@ class _MateriScreenState extends State<MateriScreen> {
         child: InkWell(
           onTap: () {
             setState(() {
-              _selectedCourse = course;
+              _selectedItem = item;
               _selectedChapter = null;
               _selectedAssignment = null;
               _selectedTab = 0;
@@ -341,16 +634,12 @@ class _MateriScreenState extends State<MateriScreen> {
                   height: 46,
                   decoration: BoxDecoration(
                     color: isDark
-                        ? course.accentColor.withValues(alpha: 0.18)
-                        : course.softBgColor,
+                        ? item.accentColor.withValues(alpha: 0.18)
+                        : item.softBgColor,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Center(
-                    child: Icon(
-                      course.icon,
-                      size: 22,
-                      color: course.accentColor,
-                    ),
+                    child: Icon(item.icon, size: 22, color: item.accentColor),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -358,8 +647,47 @@ class _MateriScreenState extends State<MateriScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? AppColors.primary.withValues(alpha: 0.16)
+                                  : AppColors.tealBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${item.code} · ${item.sks} SKS',
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? AppColors.darkPrimary
+                                    : AppColors.primary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              item.lecturer,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(
+                                fontSize: 11.5,
+                                color: subColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
                       Text(
-                        isEn ? course.titleEn : course.titleId,
+                        isEn ? item.titleEn : item.titleId,
                         style: GoogleFonts.plusJakartaSans(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
@@ -368,28 +696,34 @@ class _MateriScreenState extends State<MateriScreen> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        isEn
-                            ? '$doneBab/$totalBab chapters · $taskCount tasks'
-                            : '$doneBab/$totalBab bab · $taskCount tugas',
+                        local != null
+                            ? (isEn
+                                  ? '$doneBab/$totalBab chapters · $taskCount tasks'
+                                  : '$doneBab/$totalBab bab · $taskCount tugas')
+                            : (isEn
+                                  ? 'Semester ${item.semester} · Synchronized with Academic System'
+                                  : 'Semester ${item.semester} · Tersinkronisasi Sistem Akademik'),
                         style: GoogleFonts.dmSans(
                           fontSize: 12,
                           color: subColor,
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: LinearProgressIndicator(
-                          value: ratio,
-                          minHeight: 5,
-                          backgroundColor: isDark
-                              ? AppColors.darkSurfaceElevated
-                              : const Color(0xFFE2E8F0),
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                            AppColors.primary,
+                      if (local != null) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: ratio,
+                            minHeight: 5,
+                            backgroundColor: isDark
+                                ? AppColors.darkSurfaceElevated
+                                : const Color(0xFFE2E8F0),
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              AppColors.primary,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -431,19 +765,58 @@ class _MateriScreenState extends State<MateriScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          isEn ? 'Learning Materials' : 'Materi Pembelajaran',
-          style: GoogleFonts.plusJakartaSans(
-            fontSize: isMobile ? 20 : 23,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-            color: titleColor,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          isEn ? 'Select a course to study chapter modules and assignments' : 'Pilih mata kuliah untuk mempelajari modul bab dan mengerjakan tugas',
-          style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isEn ? 'Learning Materials' : 'Materi Pembelajaran',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: isMobile ? 20 : 23,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      color: titleColor,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    isEn
+                        ? 'Select a course to study chapter modules (+25 XP per chapter) and submit assignments'
+                        : 'Pilih mata kuliah untuk mempelajari modul bab (+25 XP otomatis per bab) dan mengumpulkan tugas',
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.cloud_done_rounded,
+                    size: 14,
+                    color: Color(0xFF10B981),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Cloud Sync',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF10B981),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 18),
         ...rows,
@@ -452,9 +825,196 @@ class _MateriScreenState extends State<MateriScreen> {
   }
 
   // =========================================================================
+  // 1B. DETAIL MATA KULIAH BARU DARI FIRESTORE ADMIN/DOSEN
+  // =========================================================================
+  Widget _buildCloudCourseDetailView({
+    required _MergedCourseItem item,
+    required bool isEn,
+    required bool isDark,
+    required bool isMobile,
+    required Color surfaceColor,
+    required Color borderColor,
+    required Color titleColor,
+    required Color subColor,
+  }) {
+    final docId = item.firestoreDocId!;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Material(
+              color: surfaceColor,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: borderColor),
+              ),
+              child: InkWell(
+                onTap: () => setState(() => _selectedItem = null),
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Center(
+                    child: Icon(
+                      Icons.arrow_back_rounded,
+                      size: 18,
+                      color: titleColor,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${item.code} · ${item.sks} SKS · Semester ${item.semester}',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.titleId,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: isMobile ? 19 : 22,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      color: titleColor,
+                    ),
+                  ),
+                  Text(
+                    'Dosen Pengampu: ${item.lecturer}',
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (item.description.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: surfaceColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: borderColor),
+            ),
+            child: Text(
+              item.description,
+              style: GoogleFonts.dmSans(
+                fontSize: 13.5,
+                height: 1.5,
+                color: subColor,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        StreamBuilder<QuerySnapshot>(
+          stream: _firestore
+              .collection('courses')
+              .doc(docId)
+              .collection('chapters')
+              .snapshots(),
+          builder: (context, chSnap) {
+            if (chSnap.connectionState == ConnectionState.waiting &&
+                !chSnap.hasData) {
+              return const TechfiyListSkeleton(
+                itemCount: 2,
+                padding: EdgeInsets.zero,
+              );
+            }
+
+            final chapters = chSnap.data?.docs ?? [];
+            if (chapters.isEmpty) {
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 32,
+                ),
+                decoration: BoxDecoration(
+                  color: surfaceColor,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: borderColor),
+                ),
+                child: Column(
+                  children: [
+                    Icon(Icons.menu_book_outlined, size: 34, color: subColor),
+                    const SizedBox(height: 10),
+                    Text(
+                      isEn
+                          ? 'No chapter modules uploaded by the lecturer yet.'
+                          : 'Belum ada modul bab yang diunggah oleh dosen pengampu mata kuliah ini.',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.dmSans(fontSize: 13.5, color: subColor),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            return Column(
+              children: chapters.map((doc) {
+                final d = _docMap(doc);
+                final title = (d['title'] ?? 'Modul Bab').toString();
+                final summary = (d['summary'] ?? d['content'] ?? '').toString();
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: surfaceColor,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: titleColor,
+                        ),
+                      ),
+                      if (summary.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          summary,
+                          style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            height: 1.5,
+                            color: subColor,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }).toList(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  // =========================================================================
   // 2. DETAIL MATA KULIAH (TAB MODUL BAB & TAB TUGAS)
   // =========================================================================
   Widget _buildCourseDetailView({
+    required _MergedCourseItem item,
     required CurriculumCourse course,
     required bool isEn,
     required bool isDark,
@@ -480,7 +1040,7 @@ class _MateriScreenState extends State<MateriScreen> {
                 side: BorderSide(color: borderColor),
               ),
               child: InkWell(
-                onTap: () => setState(() => _selectedCourse = null),
+                onTap: () => setState(() => _selectedItem = null),
                 borderRadius: BorderRadius.circular(12),
                 child: SizedBox(
                   width: 40,
@@ -501,7 +1061,7 @@ class _MateriScreenState extends State<MateriScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    isEn ? course.titleEn : course.titleId,
+                    isEn ? item.titleEn : item.titleId,
                     style: GoogleFonts.plusJakartaSans(
                       fontSize: isMobile ? 19 : 22,
                       fontWeight: FontWeight.w700,
@@ -512,8 +1072,8 @@ class _MateriScreenState extends State<MateriScreen> {
                   const SizedBox(height: 2),
                   Text(
                     isEn
-                        ? '${course.lecturer} · $doneBab/$totalBab chapters completed'
-                        : '${course.lecturer} · $doneBab/$totalBab bab selesai',
+                        ? '${item.lecturer} · $doneBab/$totalBab chapters completed'
+                        : '${item.lecturer} · $doneBab/$totalBab bab selesai',
                     style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
                   ),
                 ],
@@ -571,7 +1131,7 @@ class _MateriScreenState extends State<MateriScreen> {
                   side: BorderSide(color: borderColor),
                 ),
                 child: InkWell(
-                  onTap: () => _openChapterReader(course, chapter),
+                  onTap: () => _openChapterReader(item, course, chapter),
                   borderRadius: BorderRadius.circular(16),
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -582,7 +1142,9 @@ class _MateriScreenState extends State<MateriScreen> {
                           height: 36,
                           decoration: BoxDecoration(
                             color: chapter.isRead
-                                ? const Color(0xFFECFDF5)
+                                ? (isDark
+                                      ? const Color(0xFF064E3B)
+                                      : const Color(0xFFECFDF5))
                                 : (isDark
                                       ? AppColors.darkSurfaceElevated
                                       : const Color(0xFFF1F5F9)),
@@ -593,7 +1155,7 @@ class _MateriScreenState extends State<MateriScreen> {
                                 ? const Icon(
                                     Icons.check_circle_outline_rounded,
                                     size: 18,
-                                    color: Color(0xFF059669),
+                                    color: Color(0xFF10B981),
                                   )
                                 : Text(
                                     '${chapter.number}',
@@ -632,16 +1194,39 @@ class _MateriScreenState extends State<MateriScreen> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Text(
-                          isEn
-                              ? '${chapter.readMinutes} min'
-                              : '${chapter.readMinutes} mnt',
-                          style: GoogleFonts.dmSans(
-                            fontSize: 11.5,
-                            color: subColor,
+                        if (!chapter.isRead)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? AppColors.primary.withValues(alpha: 0.18)
+                                  : AppColors.tealBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '+25 XP',
+                              style: GoogleFonts.jetBrainsMono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? AppColors.darkPrimary
+                                    : AppColors.primary,
+                              ),
+                            ),
+                          )
+                        else
+                          Text(
+                            isEn ? 'Read' : 'Selesai',
+                            style: GoogleFonts.dmSans(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF10B981),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 6),
                         Icon(
                           Icons.chevron_right_rounded,
                           size: 19,
@@ -677,8 +1262,12 @@ class _MateriScreenState extends State<MateriScreen> {
                           height: 40,
                           decoration: BoxDecoration(
                             color: submitted
-                                ? const Color(0xFFECFDF5)
-                                : const Color(0xFFFFFBEB),
+                                ? (isDark
+                                      ? const Color(0xFF064E3B)
+                                      : const Color(0xFFECFDF5))
+                                : (isDark
+                                      ? const Color(0xFF78350F)
+                                      : const Color(0xFFFFFBEB)),
                             borderRadius: BorderRadius.circular(11),
                           ),
                           child: Icon(
@@ -687,8 +1276,8 @@ class _MateriScreenState extends State<MateriScreen> {
                                 : Icons.assignment_outlined,
                             size: 20,
                             color: submitted
-                                ? const Color(0xFF059669)
-                                : const Color(0xFFD97706),
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFF59E0B),
                           ),
                         ),
                         const SizedBox(width: 14),
@@ -724,13 +1313,17 @@ class _MateriScreenState extends State<MateriScreen> {
                           ),
                           decoration: BoxDecoration(
                             color: submitted
-                                ? const Color(0xFFECFDF5)
-                                : const Color(0xFFFFFBEB),
+                                ? (isDark
+                                      ? const Color(0xFF064E3B)
+                                      : const Color(0xFFECFDF5))
+                                : (isDark
+                                      ? const Color(0xFF78350F)
+                                      : const Color(0xFFFFFBEB)),
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(
                               color: submitted
-                                  ? const Color(0xFF6EE7B7)
-                                  : const Color(0xFFFDE68A),
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFF59E0B),
                             ),
                           ),
                           child: Text(
@@ -743,8 +1336,8 @@ class _MateriScreenState extends State<MateriScreen> {
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                               color: submitted
-                                  ? const Color(0xFF047857)
-                                  : const Color(0xFFB45309),
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFF59E0B),
                             ),
                           ),
                         ),
@@ -766,10 +1359,10 @@ class _MateriScreenState extends State<MateriScreen> {
   }
 
   // =========================================================================
-  // 3. HALAMAN BACAAN MATERI PENUH (RINGKASAN & TEKS BACAAN)
+  // 3. HALAMAN BACAAN MATERI PENUH (XP OTOMATIS TERCATAT SAAT DIBUKA)
   // =========================================================================
   Widget _buildChapterReaderPage({
-    required CurriculumCourse course,
+    required _MergedCourseItem item,
     required CurriculumChapter chapter,
     required bool isEn,
     required bool isDark,
@@ -779,7 +1372,7 @@ class _MateriScreenState extends State<MateriScreen> {
     required Color titleColor,
     required Color subColor,
   }) {
-    final courseName = isEn ? course.titleEn : course.titleId;
+    final courseName = isEn ? item.titleEn : item.titleId;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -820,7 +1413,7 @@ class _MateriScreenState extends State<MateriScreen> {
                     style: GoogleFonts.dmSans(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -841,7 +1434,6 @@ class _MateriScreenState extends State<MateriScreen> {
 
         const SizedBox(height: 20),
 
-        // Kartu Ringkasan Materi
         Container(
           width: double.infinity,
           padding: EdgeInsets.all(isMobile ? 16 : 20),
@@ -864,7 +1456,7 @@ class _MateriScreenState extends State<MateriScreen> {
                 style: GoogleFonts.plusJakartaSans(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: isDark ? AppColors.darkPrimary : AppColors.primary,
                 ),
               ),
               const SizedBox(height: 6),
@@ -885,7 +1477,6 @@ class _MateriScreenState extends State<MateriScreen> {
 
         const SizedBox(height: 16),
 
-        // Kartu Teks Bacaan Modul
         Container(
           width: double.infinity,
           padding: EdgeInsets.all(isMobile ? 18 : 24),
@@ -917,65 +1508,41 @@ class _MateriScreenState extends State<MateriScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              SizedBox(
+              Container(
                 width: double.infinity,
-                height: 48,
-                child: ElevatedButton.icon(
-                  onPressed: chapter.isRead
-                      ? null
-                      : () {
-                          final titleId =
-                              'Menyelesaikan Bab ${chapter.number}: ${chapter.titleId} (${course.titleId})';
-                          final titleEn =
-                              'Completed Chapter ${chapter.number}: ${chapter.titleEn} (${course.titleEn})';
-
-                          HistoryNavigationService.registerTarget(
-                            titleId: titleId,
-                            titleEn: titleEn,
-                            target: HistoryNavigationTarget(
-                              type: HistoryTargetType.materiChapter,
-                              courseCode: course.code,
-                              chapterNumber: chapter.number,
-                            ),
-                          );
-
-                          setState(() {
-                            chapter.isRead = true;
-                          });
-
-                          widget.controller.addXp(
-                            25,
-                            titleId: titleId,
-                            titleEn: titleEn,
-                          );
-                        },
-                  icon: Icon(
-                    chapter.isRead
-                        ? Icons.check_circle_rounded
-                        : Icons.task_alt_rounded,
-                    size: 18,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF064E3B).withValues(alpha: 0.45)
+                      : const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.45),
                   ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    disabledBackgroundColor: const Color(0xFFECFDF5),
-                    disabledForegroundColor: const Color(0xFF047857),
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      size: 19,
+                      color: Color(0xFF10B981),
                     ),
-                  ),
-                  label: Text(
-                    chapter.isRead
-                        ? (isEn ? 'Completed Reading' : 'Materi Sudah Dibaca')
-                        : (isEn
-                              ? 'Mark as Completed (+25 XP)'
-                              : 'Tandai Selesai Membaca (+25 XP)'),
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                    const SizedBox(width: 8),
+                    Text(
+                      isEn
+                          ? 'Completed & +25 XP Added Automatically'
+                          : 'Materi Dibaca & +25 XP Otomatis Tercatat',
+                      style: GoogleFonts.plusJakartaSans(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF10B981),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -986,10 +1553,10 @@ class _MateriScreenState extends State<MateriScreen> {
   }
 
   // =========================================================================
-  // 4. HALAMAN PENGUMPULAN TUGAS
+  // 4. HALAMAN PENGUMPULAN TUGAS (UNGGAH BERKAS DARI PERANGKAT)
   // =========================================================================
   Widget _buildAssignmentDetailView({
-    required CurriculumCourse course,
+    required _MergedCourseItem item,
     required CurriculumAssignment assignment,
     required bool isEn,
     required bool isDark,
@@ -1035,11 +1602,11 @@ class _MateriScreenState extends State<MateriScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    isEn ? course.titleEn : course.titleId,
+                    isEn ? item.titleEn : item.titleId,
                     style: GoogleFonts.dmSans(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -1060,7 +1627,6 @@ class _MateriScreenState extends State<MateriScreen> {
 
         const SizedBox(height: 18),
 
-        // Kartu Instruksi Tugas
         Container(
           width: double.infinity,
           padding: EdgeInsets.all(isMobile ? 16 : 20),
@@ -1081,13 +1647,17 @@ class _MateriScreenState extends State<MateriScreen> {
                     ),
                     decoration: BoxDecoration(
                       color: submitted
-                          ? const Color(0xFFECFDF5)
-                          : const Color(0xFFFFFBEB),
+                          ? (isDark
+                                ? const Color(0xFF064E3B)
+                                : const Color(0xFFECFDF5))
+                          : (isDark
+                                ? const Color(0xFF78350F)
+                                : const Color(0xFFFFFBEB)),
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(
                         color: submitted
-                            ? const Color(0xFF6EE7B7)
-                            : const Color(0xFFFDE68A),
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFF59E0B),
                       ),
                     ),
                     child: Text(
@@ -1098,8 +1668,8 @@ class _MateriScreenState extends State<MateriScreen> {
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: submitted
-                            ? const Color(0xFF047857)
-                            : const Color(0xFFB45309),
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFF59E0B),
                       ),
                     ),
                   ),
@@ -1117,7 +1687,7 @@ class _MateriScreenState extends State<MateriScreen> {
                   style: GoogleFonts.dmSans(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.primary,
+                    color: isDark ? AppColors.darkPrimary : AppColors.primary,
                   ),
                 ),
               ],
@@ -1145,7 +1715,6 @@ class _MateriScreenState extends State<MateriScreen> {
 
         const SizedBox(height: 16),
 
-        // Form Pengumpulan Tugas
         Container(
           width: double.infinity,
           padding: EdgeInsets.all(isMobile ? 16 : 22),
@@ -1246,7 +1815,7 @@ class _MateriScreenState extends State<MateriScreen> {
               ),
               const SizedBox(height: 14),
               Text(
-                isEn ? 'Attachment File' : 'Lampiran Berkas',
+                isEn ? 'Attachment File' : 'Lampiran Berkas dari Perangkat',
                 style: GoogleFonts.plusJakartaSans(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
@@ -1255,12 +1824,7 @@ class _MateriScreenState extends State<MateriScreen> {
               ),
               const SizedBox(height: 6),
               InkWell(
-                onTap: () {
-                  setState(() {
-                    _selectedFileName =
-                        'Laporan_Tugas_${course.code}_Alimiana.pdf';
-                  });
-                },
+                onTap: _pickAttachmentFromDevice,
                 borderRadius: BorderRadius.circular(12),
                 child: Container(
                   width: double.infinity,
@@ -1270,29 +1834,42 @@ class _MateriScreenState extends State<MateriScreen> {
                         ? AppColors.darkSurfaceElevated
                         : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: borderColor),
+                    border: Border.all(
+                      color: _selectedFileName != null
+                          ? AppColors.primary
+                          : borderColor,
+                    ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
-                        Icons.upload_file_rounded,
-                        size: 20,
-                        color: AppColors.primary,
-                      ),
+                      if (_isPickingFile)
+                        const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        const Icon(
+                          Icons.upload_file_rounded,
+                          size: 20,
+                          color: AppColors.primary,
+                        ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           _selectedFileName ??
                               (isEn
-                                  ? 'Click to attach PDF / ZIP file'
-                                  : 'Klik untuk melampirkan berkas PDF / ZIP'),
+                                  ? 'Select file from device (PDF, DOCX, ZIP, Image)'
+                                  : 'Pilih berkas dari perangkat (PDF, DOCX, ZIP, Gambar)'),
                           style: GoogleFonts.dmSans(
                             fontSize: 13,
                             fontWeight: _selectedFileName != null
                                 ? FontWeight.w600
-                                : FontWeight.w400,
+                                : FontWeight.w500,
                             color: _selectedFileName != null
-                                ? AppColors.primary
+                                ? (isDark
+                                      ? AppColors.darkPrimary
+                                      : AppColors.primary)
                                 : subColor,
                           ),
                         ),
@@ -1301,7 +1878,11 @@ class _MateriScreenState extends State<MateriScreen> {
                         IconButton(
                           onPressed: () =>
                               setState(() => _selectedFileName = null),
-                          icon: const Icon(Icons.close_rounded, size: 18),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: subColor,
+                          ),
                         ),
                     ],
                   ),
@@ -1312,7 +1893,7 @@ class _MateriScreenState extends State<MateriScreen> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton.icon(
-                  onPressed: () => _submitAssignment(course, assignment),
+                  onPressed: () => _submitAssignment(item, assignment),
                   icon: const Icon(Icons.send_rounded, size: 17),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
@@ -1377,7 +1958,7 @@ class _SegmentTabButton extends StatelessWidget {
                 fontSize: 13,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                 color: isSelected
-                    ? AppColors.primary
+                    ? (isDark ? AppColors.darkPrimary : AppColors.primary)
                     : (isDark
                           ? AppColors.darkTextSecondary
                           : const Color(0xFF64748B)),

@@ -5,6 +5,7 @@ import '../../models/activity_log.dart';
 import '../../state/techfiy_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/activity_icon.dart';
+import '../../widgets/student_announcements_section.dart';
 
 class DashboardView extends StatelessWidget {
   final TechfiyController controller;
@@ -160,16 +161,22 @@ class DashboardView extends StatelessWidget {
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  color: AppColors.tealBg,
+                  color: isDark
+                      ? AppColors.primary.withValues(alpha: 0.2)
+                      : AppColors.tealBg,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFF99F6E4)),
+                  border: Border.all(
+                    color: isDark
+                        ? AppColors.primary.withValues(alpha: 0.4)
+                        : const Color(0xFF99F6E4),
+                  ),
                 ),
                 child: Text(
                   isEn ? 'Lecturer Preview Active' : 'Pratinjau Dosen Aktif',
                   style: GoogleFonts.dmSans(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.primary,
+                    color: isDark ? AppColors.darkPrimary : AppColors.primary,
                   ),
                 ),
               ),
@@ -296,7 +303,7 @@ class DashboardView extends StatelessWidget {
                         '$levelProgressPercent%',
                         style: GoogleFonts.jetBrainsMono(
                           fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                           color: const Color(0xFFF0FDFA),
                         ),
                       ),
@@ -390,7 +397,12 @@ class DashboardView extends StatelessWidget {
 
         const SizedBox(height: 20),
 
-        // 4. Riwayat Section (Grouped by Subject)
+        // 4. Pengumuman Akademik Real-Time dari Admin
+        StudentAnnouncementsSection(controller: controller),
+
+        const SizedBox(height: 20),
+
+        // 5. Riwayat Section (Grouped by Subject)
         Container(
           width: double.infinity,
           padding: EdgeInsets.all(isMobile ? 16 : 20),
@@ -456,30 +468,18 @@ class DashboardView extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
+                          horizontal: 6,
                           vertical: 4,
                         ),
-                        child: Row(
-                          children: [
-                            Text(
-                              isEn ? 'View All' : 'Lihat Semua',
-                              style: GoogleFonts.dmSans(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: isDark
-                                    ? AppColors.darkPrimary
-                                    : AppColors.primary,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 16,
-                              color: isDark
-                                  ? AppColors.darkPrimary
-                                  : AppColors.primary,
-                            ),
-                          ],
+                        child: Text(
+                          isEn ? 'View All' : 'Lihat Semua',
+                          style: GoogleFonts.dmSans(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isDark
+                                ? AppColors.darkPrimary
+                                : AppColors.primary,
+                          ),
                         ),
                       ),
                     ),
@@ -517,7 +517,9 @@ class DashboardView extends StatelessWidget {
                             : 'Belum ada aktivitas belajar hari ini.',
                         style: GoogleFonts.dmSans(
                           fontSize: 13,
-                          color: AppColors.textMuted,
+                          color: isDark
+                              ? AppColors.darkTextSecondary
+                              : AppColors.textMuted,
                         ),
                       ),
                     ],
@@ -556,7 +558,9 @@ class DashboardView extends StatelessWidget {
                                   style: GoogleFonts.dmSans(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w500,
-                                    color: AppColors.textMuted,
+                                    color: isDark
+                                        ? AppColors.darkTextSecondary
+                                        : AppColors.textMuted,
                                   ),
                                 ),
                               ],
@@ -655,8 +659,11 @@ class DashboardView extends StatelessWidget {
                                                       item.subtitleAndTime,
                                                       style: GoogleFonts.dmSans(
                                                         fontSize: 11,
-                                                        color:
-                                                            AppColors.textMuted,
+                                                        color: isDark
+                                                            ? AppColors
+                                                                  .darkTextSecondary
+                                                            : AppColors
+                                                                  .textMuted,
                                                       ),
                                                     ),
                                                   ],
@@ -780,7 +787,7 @@ class DashboardView extends StatelessWidget {
         typeLabel = isEn ? 'Module' : 'Modul Ajar';
         cleanTitle = rawTitle.replaceFirst(
           RegExp(
-            r'^(Modul Ajar|Menyelesaikan topik:)\s*[-·]?\s*',
+            r'^(Modul Ajar|Menyelesaikan topik:|Membaca Bab)\s*[-·]?\s*',
             caseSensitive: false,
           ),
           '',

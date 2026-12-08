@@ -1,10 +1,17 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../models/techfiy_course_meta.dart';
 import '../../state/history_navigation_service.dart';
 import '../../state/techfiy_controller.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/techfiy_skeleton.dart';
+
+typedef CourseJsonMap = Map<String, dynamic>;
+typedef CourseQuerySnapshot = QuerySnapshot<CourseJsonMap>;
+typedef CourseMetaList = List<TechfiyCourseMeta>;
 
 enum _KelasSubView { list, qrScanner, attendanceHistory }
 
@@ -33,14 +40,28 @@ class _KelasScreenState extends State<KelasScreen> {
   _KelasSubView _subView = _KelasSubView.list;
   TechfiyCourseMeta? _activeCourse;
 
+  late final Stream<CourseQuerySnapshot> _coursesStream;
+
   final Set<String> _recordedTodayCodes = <String>{'PTI-201'};
 
-  static const List<TechfiyCourseMeta> _courses =
-      TechfiyCourseMeta.defaultCourses;
+  static const CourseMetaList _courses = TechfiyCourseMeta.defaultCourses;
+
+  static const List<String> _dayOrder = [
+    'Senin',
+    'Selasa',
+    'Rabu',
+    'Kamis',
+    'Jumat',
+    'Sabtu',
+  ];
 
   @override
   void initState() {
     super.initState();
+    _coursesStream = FirebaseFirestore.instance
+        .collection('courses')
+        .snapshots();
+
     if (widget.openHistoryDirectly) {
       final matched = _courses.firstWhere(
         (c) =>
@@ -67,7 +88,7 @@ class _KelasScreenState extends State<KelasScreen> {
     });
   }
 
-  void _recordQrAttendance(TechfiyCourseMeta course) {
+  void _recordQrAttendance(TechfiyCourseMeta course, {String? scannedCode}) {
     final isEn = widget.controller.isEnglish;
     if (_recordedTodayCodes.contains(course.code)) return;
 
@@ -89,22 +110,112 @@ class _KelasScreenState extends State<KelasScreen> {
 
     widget.controller.addXp(15, titleId: titleId, titleEn: titleEn);
 
+    final suffix = scannedCode != null && scannedCode.isNotEmpty
+        ? ' ($scannedCode)'
+        : '';
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         backgroundColor: AppColors.primary,
         content: Text(
           isEn
-              ? 'Today\'s attendance recorded! (+15 XP)'
-              : 'Presensi hari ini berhasil tercatat! (+15 XP)',
-          style: GoogleFonts.dmSans(fontWeight: FontWeight.w600),
+              ? 'QR detected$suffix! Today\'s attendance recorded (+15 XP)'
+              : 'QR terdeteksi$suffix! Presensi hari ini tercatat (+15 XP)',
+          style: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
         ),
       ),
     );
   }
 
+  int _effectiveAttendedFor(TechfiyCourseMeta course) {
+    final isRecordedToday = _recordedTodayCodes.contains(course.code);
+    return isRecordedToday && course.code != 'PTI-201'
+        ? (course.attended + 1).clamp(0, course.totalSessions)
+        : course.attended;
+  }
+
+  TechfiyCourseMeta _resolveLiveCourse(
+    TechfiyCourseMeta target,
+    CourseMetaList liveCourses,
+  ) {
+    return liveCourses.firstWhere(
+      (c) => c.code.toLowerCase() == target.code.toLowerCase(),
+      orElse: () => target,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isMobile = MediaQuery.of(context).size.width < 680;
+
+    return StreamBuilder<CourseQuerySnapshot>(
+      stream: _coursesStream,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: Text(
+                  'Gagal memuat jadwal dari Firestore:\n${snapshot.error}',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 13,
+                    color: const Color(0xFFDC2626),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return Container(
+            color: isDark ? AppColors.darkBgCanvas : AppColors.bgCanvas,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                isMobile ? 16 : 28,
+                isMobile ? 16 : 24,
+                isMobile ? 16 : 28,
+                36,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 940),
+                  child: TechfiyCourseListSkeleton(),
+                ),
+              ),
+            ),
+          );
+        }
+
+        final docs = snapshot.data?.docs ?? [];
+        final liveCourses = docs.isNotEmpty
+            ? (docs
+                  .map((d) => TechfiyCourseMeta.fromFirestore(d.data()))
+                  .toList()
+                ..sort((a, b) => a.code.compareTo(b.code)))
+            : _courses;
+
+        return _buildScreenBody(context, liveCourses);
+      },
+    );
+  }
+
+  Widget _buildScreenBody(BuildContext context, CourseMetaList courses) {
     final isEn = widget.controller.isEnglish;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isMobile = MediaQuery.of(context).size.width < 680;
@@ -118,10 +229,14 @@ class _KelasScreenState extends State<KelasScreen> {
         ? AppColors.darkTextSecondary
         : const Color(0xFF64748B);
 
+    final resolvedActiveCourse = _activeCourse != null
+        ? _resolveLiveCourse(_activeCourse!, courses)
+        : null;
+
     Widget content;
-    if (_subView == _KelasSubView.qrScanner && _activeCourse != null) {
+    if (_subView == _KelasSubView.qrScanner && resolvedActiveCourse != null) {
       content = _buildQrScannerView(
-        course: _activeCourse!,
+        course: resolvedActiveCourse,
         isEn: isEn,
         isDark: isDark,
         isMobile: isMobile,
@@ -131,9 +246,9 @@ class _KelasScreenState extends State<KelasScreen> {
         subColor: subColor,
       );
     } else if (_subView == _KelasSubView.attendanceHistory &&
-        _activeCourse != null) {
+        resolvedActiveCourse != null) {
       content = _buildAttendanceHistoryView(
-        course: _activeCourse!,
+        course: resolvedActiveCourse,
         isEn: isEn,
         isDark: isDark,
         isMobile: isMobile,
@@ -144,6 +259,7 @@ class _KelasScreenState extends State<KelasScreen> {
       );
     } else {
       content = _buildKelasOverview(
+        courses: courses,
         isEn: isEn,
         isDark: isDark,
         isMobile: isMobile,
@@ -176,6 +292,7 @@ class _KelasScreenState extends State<KelasScreen> {
   }
 
   Widget _buildKelasOverview({
+    required CourseMetaList courses,
     required bool isEn,
     required bool isDark,
     required bool isMobile,
@@ -184,15 +301,52 @@ class _KelasScreenState extends State<KelasScreen> {
     required Color titleColor,
     required Color subColor,
   }) {
-    final days = ['Semua', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'];
-    final filtered = _selectedDay == 'Semua'
-        ? _courses
-        : _courses.where((item) => item.dayId == _selectedDay).toList();
+    final hasSaturday = courses.any((c) => c.dayId == 'Sabtu');
+    final days = [
+      'Semua',
+      'Senin',
+      'Selasa',
+      'Rabu',
+      'Kamis',
+      'Jumat',
+      if (hasSaturday) 'Sabtu',
+    ];
 
-    final groupedByDay = <String, List<TechfiyCourseMeta>>{};
-    for (final item in filtered) {
-      groupedByDay.putIfAbsent(item.dayId, () => []).add(item);
+    final activeDayFilter = days.contains(_selectedDay)
+        ? _selectedDay
+        : 'Semua';
+    final filtered = activeDayFilter == 'Semua'
+        ? courses
+        : courses.where((item) => item.dayId == activeDayFilter).toList();
+
+    final groupedByDay = <String, CourseMetaList>{};
+    for (final day in _dayOrder) {
+      final matching = filtered.where((c) => c.dayId == day).toList();
+      if (matching.isNotEmpty) {
+        groupedByDay[day] = matching;
+      }
     }
+    for (final item in filtered) {
+      if (!_dayOrder.contains(item.dayId)) {
+        groupedByDay.putIfAbsent(item.dayId, () => []).add(item);
+      }
+    }
+
+    final featuredCourse = courses.firstWhere(
+      (c) => c.code.toUpperCase() == 'PTI-201',
+      orElse: () => courses.isNotEmpty ? courses.first : _courses.first,
+    );
+
+    int totalAttendedAll = 0;
+    int totalSessionsAll = 0;
+    for (final c in courses) {
+      totalAttendedAll += _effectiveAttendedFor(c);
+      totalSessionsAll += c.totalSessions;
+    }
+    final overallRatio = totalSessionsAll == 0
+        ? 0.0
+        : totalAttendedAll / totalSessionsAll;
+    final overallPct = (overallRatio * 100).round();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -229,7 +383,7 @@ class _KelasScreenState extends State<KelasScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    isEn ? 'Classes' : 'Kelas',
+                    isEn ? 'Classes & Attendance' : 'Kelas & Presensi',
                     style: GoogleFonts.plusJakartaSans(
                       fontSize: isMobile ? 20 : 23,
                       fontWeight: FontWeight.w700,
@@ -240,8 +394,8 @@ class _KelasScreenState extends State<KelasScreen> {
                   const SizedBox(height: 2),
                   Text(
                     isEn
-                        ? 'Class schedule, QR attendance scanner, and active semester summary'
-                        : 'Jadwal kuliah, pemindai QR presensi, dan rekap kehadiran semester aktif',
+                        ? 'Class schedule, live QR camera scanner, and attendance summary'
+                        : 'Jadwal kuliah, pemindai kamera QR presensi, dan rekap kehadiran',
                     style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
                   ),
                 ],
@@ -252,15 +406,133 @@ class _KelasScreenState extends State<KelasScreen> {
 
         const SizedBox(height: 16),
 
+        Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(isMobile ? 16 : 20),
+          decoration: BoxDecoration(
+            color: surfaceColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: borderColor),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? AppColors.primary.withValues(alpha: 0.2)
+                          : AppColors.tealBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.fact_check_outlined,
+                      size: 19,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isEn
+                              ? 'Semester Attendance Progress'
+                              : 'Progres Kehadiran Semester',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: titleColor,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          isEn
+                              ? '$totalAttendedAll of $totalSessionsAll sessions attended'
+                              : '$totalAttendedAll dari $totalSessionsAll pertemuan tercatat hadir',
+                          style: GoogleFonts.dmSans(
+                            fontSize: 12,
+                            color: subColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    '$overallPct%',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: overallRatio,
+                  minHeight: 8,
+                  backgroundColor: isDark
+                      ? AppColors.darkSurfaceElevated
+                      : const Color(0xFFE2E8F0),
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    AppColors.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    isEn
+                        ? 'Minimum exam requirement: 75%'
+                        : 'Syarat minimal mengikuti ujian: 75%',
+                    style: GoogleFonts.dmSans(fontSize: 11.5, color: subColor),
+                  ),
+                  InkWell(
+                    onTap: () => _openAttendanceHistory(featuredCourse),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        isEn ? 'View History' : 'Lihat Riwayat',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isDark
+                              ? AppColors.darkPrimary
+                              : AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: days.map((day) {
-              final isSelected = _selectedDay == day;
+              final isSelected = activeDayFilter == day;
               return Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: ChoiceChip(
-                  selected: selectedDayMatch(day),
+                  selected: isSelected,
                   selectedColor: AppColors.primary,
                   backgroundColor: surfaceColor,
                   side: BorderSide(
@@ -319,14 +591,14 @@ class _KelasScreenState extends State<KelasScreen> {
                       style: GoogleFonts.dmSans(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.primary,
+                        color: isDark
+                            ? AppColors.darkPrimary
+                            : AppColors.primary,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      isEn
-                          ? 'Object-Oriented Programming'
-                          : 'Pemrograman Berorientasi Objek',
+                      isEn ? featuredCourse.nameEn : featuredCourse.nameId,
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
@@ -335,7 +607,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '08:00 - 10:30 • Lab Komputer A2 · Gedung Tekno',
+                      '${featuredCourse.timeRange} • ${isEn ? featuredCourse.roomEn : featuredCourse.roomId}',
                       style: GoogleFonts.dmSans(fontSize: 12, color: subColor),
                     ),
                   ],
@@ -343,7 +615,7 @@ class _KelasScreenState extends State<KelasScreen> {
               ),
               if (!isMobile)
                 ElevatedButton.icon(
-                  onPressed: () => _openQrScanner(_courses.first),
+                  onPressed: () => _openQrScanner(featuredCourse),
                   icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
@@ -396,10 +668,7 @@ class _KelasScreenState extends State<KelasScreen> {
                 final isRecordedToday = _recordedTodayCodes.contains(
                   course.code,
                 );
-                final effectiveAttended =
-                    isRecordedToday && course.code != 'PTI-201'
-                    ? (course.attended + 1).clamp(0, course.totalSessions)
-                    : course.attended;
+                final effectiveAttended = _effectiveAttendedFor(course);
                 final pct = ((effectiveAttended / course.totalSessions) * 100)
                     .round();
 
@@ -421,7 +690,9 @@ class _KelasScreenState extends State<KelasScreen> {
                             style: GoogleFonts.jetBrainsMono(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: AppColors.primary,
+                              color: isDark
+                                  ? AppColors.darkPrimary
+                                  : AppColors.primary,
                             ),
                           ),
                           const Spacer(),
@@ -432,7 +703,9 @@ class _KelasScreenState extends State<KelasScreen> {
                             ),
                             decoration: BoxDecoration(
                               color: isRecordedToday
-                                  ? const Color(0xFFECFDF5)
+                                  ? (isDark
+                                        ? const Color(0xFF064E3B)
+                                        : const Color(0xFFECFDF5))
                                   : (isDark
                                         ? AppColors.darkSurfaceElevated
                                         : const Color(0xFFF1F5F9)),
@@ -448,7 +721,7 @@ class _KelasScreenState extends State<KelasScreen> {
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: isRecordedToday
-                                    ? const Color(0xFF059669)
+                                    ? const Color(0xFF10B981)
                                     : subColor,
                               ),
                             ),
@@ -491,7 +764,9 @@ class _KelasScreenState extends State<KelasScreen> {
                             style: GoogleFonts.dmSans(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: AppColors.primary,
+                              color: isDark
+                                  ? AppColors.darkPrimary
+                                  : AppColors.primary,
                             ),
                           ),
                         ],
@@ -577,8 +852,6 @@ class _KelasScreenState extends State<KelasScreen> {
     );
   }
 
-  bool selectedDayMatch(String day) => _selectedDay == day;
-
   Widget _buildQrScannerView({
     required TechfiyCourseMeta course,
     required bool isEn,
@@ -590,10 +863,9 @@ class _KelasScreenState extends State<KelasScreen> {
     required Color subColor,
   }) {
     final isRecorded = _recordedTodayCodes.contains(course.code);
-    final effectiveAttended = isRecorded && course.code != 'PTI-201'
-        ? (course.attended + 1).clamp(0, course.totalSessions)
-        : course.attended;
-    final pct = ((effectiveAttended / course.totalSessions) * 100).round();
+    final effectiveAttended = _effectiveAttendedFor(course);
+    final ratio = effectiveAttended / course.totalSessions;
+    final pct = (ratio * 100).round();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -672,7 +944,9 @@ class _KelasScreenState extends State<KelasScreen> {
                           style: GoogleFonts.jetBrainsMono(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            color: AppColors.primary,
+                            color: isDark
+                                ? AppColors.darkPrimary
+                                : AppColors.primary,
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -719,7 +993,9 @@ class _KelasScreenState extends State<KelasScreen> {
                         style: GoogleFonts.plusJakartaSans(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
-                          color: AppColors.primary,
+                          color: isDark
+                              ? AppColors.darkPrimary
+                              : AppColors.primary,
                         ),
                       ),
                     ],
@@ -727,111 +1003,30 @@ class _KelasScreenState extends State<KelasScreen> {
                 ],
               ),
 
-              const SizedBox(height: 18),
+              const SizedBox(height: 12),
 
-              GestureDetector(
-                onTap: () => _recordQrAttendance(course),
-                child: Container(
-                  width: double.infinity,
-                  height: isMobile ? 230 : 270,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [
-                        Color(0xFF061B1A),
-                        Color(0xFF092129),
-                        Color(0xFF041714),
-                      ],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        left: 16,
-                        top: 14,
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.photo_camera_outlined,
-                              size: 15,
-                              color: isRecorded
-                                  ? const Color(0xFF34D399)
-                                  : Colors.white70,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              isRecorded
-                                  ? (isEn
-                                        ? 'Today\'s Attendance Recorded'
-                                        : 'Presensi Hari Ini Tercatat')
-                                  : (isEn
-                                        ? 'Tap frame to scan class QR'
-                                        : 'Ketuk bingkai untuk memindai QR'),
-                              style: GoogleFonts.dmSans(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: isRecorded
-                                    ? const Color(0xFF34D399)
-                                    : Colors.white70,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Center(
-                        child: Container(
-                          width: 142,
-                          height: 142,
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: isRecorded
-                                ? const Color(0xFF0D332D)
-                                      .withValues(alpha: 0.72)
-                                : Colors.white.withValues(alpha: 0.06),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: isRecorded
-                                  ? const Color(0xFF10B981)
-                                  : const Color(0xFF5EEAD4),
-                              width: 1.5,
-                            ),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                isRecorded
-                                    ? Icons.check_circle_outline_rounded
-                                    : Icons.qr_code_scanner_rounded,
-                                size: 34,
-                                color: const Color(0xFF10B981),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                isRecorded
-                                    ? (isEn
-                                          ? 'Today\'s Attendance Recorded'
-                                          : 'Presensi Hari Ini Tercatat')
-                                    : (isEn
-                                          ? 'Scan Class QR'
-                                          : 'Pindai QR Kelas'),
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.35,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 7,
+                  backgroundColor: isDark
+                      ? AppColors.darkSurfaceElevated
+                      : const Color(0xFFE2E8F0),
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    AppColors.primary,
                   ),
                 ),
+              ),
+
+              const SizedBox(height: 18),
+
+              _QrCameraScannerBox(
+                isEn: isEn,
+                isRecorded: isRecorded,
+                height: isMobile ? 260 : 300,
+                onQrDetected: (rawCode) =>
+                    _recordQrAttendance(course, scannedCode: rawCode),
               ),
 
               const SizedBox(height: 14),
@@ -839,8 +1034,8 @@ class _KelasScreenState extends State<KelasScreen> {
               Center(
                 child: Text(
                   isEn
-                      ? 'Point the camera at the QR code displayed by the lecturer in class to record today\'s attendance'
-                      : 'Arahkan kamera ke kode QR yang ditampilkan dosen di kelas untuk mencatat kehadiran hari ini',
+                      ? 'Point the camera at the QR code displayed by the lecturer in class to record today\'s attendance automatically'
+                      : 'Arahkan kamera ke kode QR yang ditampilkan dosen di kelas untuk memindai dan mencatat kehadiran otomatis',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.dmSans(fontSize: 12, color: subColor),
                 ),
@@ -862,8 +1057,10 @@ class _KelasScreenState extends State<KelasScreen> {
                       color: const Color(0xFF059669),
                     ),
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: const Color(0xFFECFDF5),
-                      side: const BorderSide(color: Color(0xFF6EE7B7)),
+                      backgroundColor: isDark
+                          ? const Color(0xFF064E3B).withValues(alpha: 0.45)
+                          : const Color(0xFFECFDF5),
+                      side: const BorderSide(color: Color(0xFF10B981)),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -873,11 +1070,13 @@ class _KelasScreenState extends State<KelasScreen> {
                           ? (isEn
                                 ? 'Today\'s Attendance Recorded'
                                 : 'Presensi Hari Ini Tercatat')
-                          : (isEn ? 'Record Attendance' : 'Catat Presensi'),
+                          : (isEn
+                                ? 'Manual Check-in Fallback'
+                                : 'Catat Presensi Manual'),
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: const Color(0xFF059669),
+                        color: const Color(0xFF10B981),
                       ),
                     ),
                   ),
@@ -923,11 +1122,14 @@ class _KelasScreenState extends State<KelasScreen> {
                                 ? Icons.check_circle_outline_rounded
                                 : Icons.qr_code_scanner_rounded,
                             size: 17,
-                            color: const Color(0xFF059669),
+                            color: const Color(0xFF10B981),
                           ),
                           style: OutlinedButton.styleFrom(
-                            backgroundColor: const Color(0xFFECFDF5),
-                            side: const BorderSide(color: Color(0xFF6EE7B7)),
+                            backgroundColor: isDark
+                                ? const Color(0xFF064E3B)
+                                      .withValues(alpha: 0.45)
+                                : const Color(0xFFECFDF5),
+                            side: const BorderSide(color: Color(0xFF10B981)),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12),
                             ),
@@ -938,12 +1140,12 @@ class _KelasScreenState extends State<KelasScreen> {
                                       ? 'Today\'s Attendance Recorded'
                                       : 'Presensi Hari Ini Tercatat')
                                 : (isEn
-                                      ? 'Record Attendance'
-                                      : 'Catat Presensi'),
+                                      ? 'Manual Check-in Fallback'
+                                      : 'Catat Presensi Manual'),
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: const Color(0xFF059669),
+                              color: const Color(0xFF10B981),
                             ),
                           ),
                         ),
@@ -997,7 +1199,7 @@ class _KelasScreenState extends State<KelasScreen> {
     required Color titleColor,
     required Color subColor,
   }) {
-    final attended = course.attended;
+    final attended = _effectiveAttendedFor(course);
     final total = course.totalSessions;
     final izinCount = (total - attended) > 0 ? 1 : 0;
     final alphaCount = (total - attended - izinCount).clamp(0, total);
@@ -1096,7 +1298,7 @@ class _KelasScreenState extends State<KelasScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    isEn ? 'Attendance' : 'Kehadiran',
+                    isEn ? 'Attendance Progress' : 'Progres Kehadiran',
                     style: GoogleFonts.plusJakartaSans(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
@@ -1110,7 +1312,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     style: GoogleFonts.plusJakartaSans(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.primary,
+                      color: isDark ? AppColors.darkPrimary : AppColors.primary,
                     ),
                   ),
                 ],
@@ -1120,7 +1322,7 @@ class _KelasScreenState extends State<KelasScreen> {
                 borderRadius: BorderRadius.circular(999),
                 child: LinearProgressIndicator(
                   value: attended / total,
-                  minHeight: 7,
+                  minHeight: 8,
                   backgroundColor: isDark
                       ? AppColors.darkSurfaceElevated
                       : const Color(0xFFE2E8F0),
@@ -1136,7 +1338,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     child: _AttendanceStatBox(
                       label: isEn ? 'Present' : 'Hadir',
                       count: '$attended',
-                      valueColor: const Color(0xFF059669),
+                      valueColor: const Color(0xFF10B981),
                       borderColor: borderColor,
                       isDark: isDark,
                     ),
@@ -1146,7 +1348,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     child: _AttendanceStatBox(
                       label: isEn ? 'Sick' : 'Sakit',
                       count: '0',
-                      valueColor: const Color(0xFFD97706),
+                      valueColor: const Color(0xFFF59E0B),
                       borderColor: borderColor,
                       isDark: isDark,
                     ),
@@ -1156,7 +1358,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     child: _AttendanceStatBox(
                       label: isEn ? 'Excused' : 'Izin',
                       count: '$izinCount',
-                      valueColor: const Color(0xFF0284C7),
+                      valueColor: const Color(0xFF0EA5E9),
                       borderColor: borderColor,
                       isDark: isDark,
                     ),
@@ -1166,7 +1368,7 @@ class _KelasScreenState extends State<KelasScreen> {
                     child: _AttendanceStatBox(
                       label: 'Alpha',
                       count: '$alphaCount',
-                      valueColor: const Color(0xFFE11D48),
+                      valueColor: const Color(0xFFF43F5E),
                       borderColor: borderColor,
                       isDark: isDark,
                     ),
@@ -1245,13 +1447,17 @@ class _KelasScreenState extends State<KelasScreen> {
                   ),
                   decoration: BoxDecoration(
                     color: isIzin
-                        ? const Color(0xFFEFF6FF)
-                        : const Color(0xFFECFDF5),
+                        ? (isDark
+                              ? const Color(0xFF1E3A8A).withValues(alpha: 0.45)
+                              : const Color(0xFFEFF6FF))
+                        : (isDark
+                              ? const Color(0xFF064E3B).withValues(alpha: 0.45)
+                              : const Color(0xFFECFDF5)),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: isIzin
-                          ? const Color(0xFF93C5FD)
-                          : const Color(0xFF6EE7B7),
+                          ? const Color(0xFF3B82F6)
+                          : const Color(0xFF10B981),
                     ),
                   ),
                   child: Text(
@@ -1262,8 +1468,8 @@ class _KelasScreenState extends State<KelasScreen> {
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       color: isIzin
-                          ? const Color(0xFF1D4ED8)
-                          : const Color(0xFF059669),
+                          ? const Color(0xFF3B82F6)
+                          : const Color(0xFF10B981),
                     ),
                   ),
                 ),
@@ -1272,6 +1478,205 @@ class _KelasScreenState extends State<KelasScreen> {
           );
         }),
       ],
+    );
+  }
+}
+
+class _QrCameraScannerBox extends StatefulWidget {
+  final bool isEn;
+  final bool isRecorded;
+  final double height;
+  final void Function(String? rawCode) onQrDetected;
+
+  const _QrCameraScannerBox({
+    required this.isEn,
+    required this.isRecorded,
+    required this.height,
+    required this.onQrDetected,
+  });
+
+  @override
+  State<_QrCameraScannerBox> createState() => _QrCameraScannerBoxState();
+}
+
+class _QrCameraScannerBoxState extends State<_QrCameraScannerBox> {
+  late final MobileScannerController _scannerController;
+  bool _hasHandledDetection = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scannerController = MobileScannerController(
+      detectionSpeed: DetectionSpeed.normal,
+      facing: CameraFacing.back,
+    );
+  }
+
+  @override
+  void dispose() {
+    _scannerController.dispose();
+    super.dispose();
+  }
+
+  void _handleBarcodeCapture(BarcodeCapture capture) {
+    if (_hasHandledDetection || widget.isRecorded) return;
+    if (capture.barcodes.isEmpty) return;
+
+    final rawValue = capture.barcodes.first.rawValue;
+    _hasHandledDetection = true;
+    widget.onQrDetected(rawValue);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        width: double.infinity,
+        height: widget.height,
+        color: const Color(0xFF061B1A),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            MobileScanner(
+              controller: _scannerController,
+              onDetect: _handleBarcodeCapture,
+              errorBuilder: (context, error) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.videocam_off_outlined,
+                          size: 36,
+                          color: Color(0xFF5EEAD4),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          widget.isEn
+                              ? 'Camera permission required or camera unavailable on this device.'
+                              : 'Izin kamera diperlukan atau kamera tidak terdeteksi di perangkat ini.',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            Positioned(
+              left: 14,
+              right: 14,
+              top: 12,
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.videocam_rounded,
+                          size: 14,
+                          color: widget.isRecorded
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF5EEAD4),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          widget.isRecorded
+                              ? (widget.isEn
+                                    ? 'Attendance Recorded'
+                                    : 'Presensi Tercatat')
+                              : (widget.isEn
+                                    ? 'Camera Active · Scanning QR'
+                                    : 'Kamera Aktif · Memindai QR'),
+                          style: GoogleFonts.dmSans(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  Material(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      onTap: () => _scannerController.switchCamera(),
+                      customBorder: const CircleBorder(),
+                      child: const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Icon(
+                          Icons.cameraswitch_outlined,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            Center(
+              child: Container(
+                width: 165,
+                height: 165,
+                decoration: BoxDecoration(
+                  color: widget.isRecorded
+                      ? const Color(0xFF064E3B).withValues(alpha: 0.78)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: widget.isRecorded
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFF5EEAD4),
+                    width: 2.2,
+                  ),
+                ),
+                child: widget.isRecorded
+                    ? Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            size: 38,
+                            color: Color(0xFF10B981),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            widget.isEn ? 'Verified!' : 'Presensi Berhasil!',
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      )
+                    : null,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

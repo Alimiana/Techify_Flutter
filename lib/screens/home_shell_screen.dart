@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../models/activity_log.dart';
+import '../models/user_profile.dart';
 import '../state/history_navigation_service.dart';
 import '../state/techfiy_controller.dart';
 import '../theme/app_theme.dart';
+import 'admin/admin_dashboard_screen.dart';
 import 'dashboard/dashboard_view.dart';
 import 'dashboard/discussion_screen.dart';
 import 'dashboard/kelas_screen.dart';
@@ -221,12 +223,8 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
     setState(() {
       _localDarkOverride = value;
     });
-    try {
-      (c as dynamic).toggleDarkMode();
-    } catch (_) {
-      try {
-        (c as dynamic).setDarkMode(value);
-      } catch (_) {}
+    if ((c.themeMode == ThemeMode.dark) != value) {
+      c.toggleTheme();
     }
   }
 
@@ -416,6 +414,11 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Jika user memiliki peran Admin, langsung tampilkan Admin Console
+    if (c.currentUser?.role == AppRole.admin) {
+      return AdminDashboardScreen(controller: c, onLogout: _handleLogout);
+    }
+
     final isEn = c.isEnglish;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isDesktop = MediaQuery.of(context).size.width >= 860;
@@ -430,6 +433,9 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
         : const Color(0xFF64748B);
 
     final userName = c.currentUser?.name ?? 'Alimiana';
+    final roleDisplay =
+        c.currentUser?.roleLabel(isEnglish: isEn) ??
+        (isEn ? 'Student' : 'Mahasiswa');
     final initials = userName.trim().length >= 2
         ? userName.trim().substring(0, 2).toUpperCase()
         : 'AL';
@@ -520,12 +526,17 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
           selectedIndex: _currentIndex,
           onDestinationSelected: _selectMainTab,
           backgroundColor: surfaceColor,
-          indicatorColor: const Color(0xFFE6F7F2),
+          indicatorColor: isDark
+              ? AppColors.primary.withValues(alpha: 0.28)
+              : const Color(0xFFE6F7F2),
           destinations: navItems
               .map(
                 (item) => NavigationDestination(
                   icon: Icon(item.icon, color: subColor),
-                  selectedIcon: Icon(item.icon, color: AppColors.primary),
+                  selectedIcon: Icon(
+                    item.icon,
+                    color: isDark ? AppColors.darkPrimary : AppColors.primary,
+                  ),
                   label: item.label,
                 ),
               )
@@ -763,7 +774,7 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
                                       ),
                                     ),
                                     Text(
-                                      'Mahasiswa · Lv.$_level',
+                                      '$roleDisplay · Lv.$_level',
                                       style: GoogleFonts.dmSans(
                                         fontSize: 11,
                                         color: subColor,

@@ -6,6 +6,7 @@ import 'screens/home_shell_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/splash_screen.dart';
 import 'state/techfiy_controller.dart';
+import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,32 +36,6 @@ class _TechfiyAppState extends State<TechfiyApp> {
     super.dispose();
   }
 
-  ThemeData _buildTheme(Brightness brightness) {
-    const seed = Color(0xFF0E7A5F);
-    const fontFamily = 'Inter';
-    const fontFallback = [
-      'Plus Jakarta Sans',
-      'Segoe UI',
-      'Arial',
-      'sans-serif',
-    ];
-
-    final base = ThemeData(
-      colorSchemeSeed: seed,
-      useMaterial3: true,
-      brightness: brightness,
-      fontFamily: fontFamily,
-      fontFamilyFallback: fontFallback,
-    );
-
-    return base.copyWith(
-      textTheme: base.textTheme.apply(
-        fontFamily: fontFamily,
-        fontFamilyFallback: fontFallback,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     Widget activeScreen;
@@ -76,8 +51,8 @@ class _TechfiyAppState extends State<TechfiyApp> {
       title: 'Techfiy',
       debugShowCheckedModeBanner: false,
       themeMode: _controller.themeMode,
-      theme: _buildTheme(Brightness.light),
-      darkTheme: _buildTheme(Brightness.dark),
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
       home: activeScreen,
     );
   }

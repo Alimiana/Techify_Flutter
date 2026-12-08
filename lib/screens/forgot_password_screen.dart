@@ -1,68 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 
-import '../models/user_profile.dart';
 import '../state/techfiy_controller.dart';
 import '../theme/app_theme.dart';
 
-class StoredAuthAccount {
-  final String email;
-  String password;
-  final AppRole role;
-  final String name;
-
-  StoredAuthAccount({
-    required this.email,
-    required this.password,
-    required this.role,
-    required this.name,
-  });
-}
-
-class LocalAuthCredentialsStore {
-  static final Map<String, StoredAuthAccount> _accounts = {};
-
-  static void registerAccount({
-    required String email,
-    required String password,
-    required AppRole role,
-    required String name,
-  }) {
-    final key = email.trim().toLowerCase();
-    _accounts[key] = StoredAuthAccount(
-      email: key,
-      password: password,
-      role: role,
-      name: name,
-    );
-  }
-
-  static void updatePassword({
-    required String email,
-    required String newPassword,
-  }) {
-    final key = email.trim().toLowerCase();
-    final existing = _accounts[key];
-    if (existing != null) {
-      existing.password = newPassword;
-    } else {
-      _accounts[key] = StoredAuthAccount(
-        email: key,
-        password: newPassword,
-        role: AppRole.mahasiswa,
-        name: '',
-      );
-    }
-  }
-
-  static StoredAuthAccount? findAccount(String email) {
-    return _accounts[email.trim().toLowerCase()];
-  }
-}
+// Isi 3 kredensial dari dashboard emailjs.com agar OTP masuk ke email pengguna
+const String _emailJsServiceId = 'YOUR_SERVICE_ID';
+const String _emailJsTemplateId = 'YOUR_TEMPLATE_ID';
+const String _emailJsPublicKey = 'YOUR_PUBLIC_KEY';
 
 class ForgotPasswordScreen extends StatefulWidget {
   final TechfiyController controller;
@@ -96,7 +48,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   bool _obscureConfirmPass = true;
   bool _isSubmitting = false;
 
-  String _generatedOtp = '482915';
+  String _generatedOtp = '';
+  DateTime? _otpExpiresAt;
   int _resendSeconds = 60;
   Timer? _resendTimer;
 
@@ -122,7 +75,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 
   String _generateRandomOtp() {
-    final rand = Random();
+    final rand = Random.secure();
     return (100000 + rand.nextInt(900000)).toString();
   }
 
@@ -177,8 +130,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     );
   }
 
-  void _sendOtpCode(bool isEn) {
-    final email = _emailController.text.trim();
+  Future<void> _sendOtpCode(bool isEn) async {
+    if (_isSubmitting) return;
+
+    final email = _emailController.text.trim().toLowerCase();
     if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
       _showError(
         isEn
@@ -188,31 +143,94 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       return;
     }
 
-    for (final c in _otpControllers) {
-      c.clear();
+    if (_emailJsServiceId == 'YOUR_SERVICE_ID' ||
+        _emailJsTemplateId == 'YOUR_TEMPLATE_ID' ||
+        _emailJsPublicKey == 'YOUR_PUBLIC_KEY') {
+      _showError(
+        isEn
+            ? 'EmailJS keys are not configured yet in forgot_password_screen.dart.'
+            : 'Kunci EmailJS belum diisi di forgot_password_screen.dart.',
+      );
+      return;
     }
 
-    setState(() {
-      _generatedOtp = _generateRandomOtp();
-      _step = 1;
-    });
+    setState(() => _isSubmitting = true);
 
-    _startResendCountdown();
+    try {
+      final otp = _generateRandomOtp();
+      final expiresAt = DateTime.now().add(const Duration(minutes: 5));
 
-    _showSuccess(
-      isEn
-          ? '6-digit verification code sent to $email'
-          : 'Kode verifikasi 6 digit telah dikirim ke $email',
-    );
+      // Simpan sesi OTP ke Firestore
+      await FirebaseFirestore.instance
+          .collection('otp_verifications')
+          .doc(email)
+          .set({
+            'email': email,
+            'otp': otp,
+            'verified': false,
+            'expiresAt': Timestamp.fromDate(expiresAt),
+            'createdAt': FieldValue.serverTimestamp(),
+          });
 
-    Future.delayed(const Duration(milliseconds: 120), () {
-      if (mounted) {
-        _otpFocusNodes.first.requestFocus();
+      // Kirim kode OTP ke email pengguna melalui EmailJS REST API
+      final response = await http.post(
+        Uri.parse('https://api.emailjs.com/api/v1.0/email/send'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'service_id': _emailJsServiceId,
+          'template_id': _emailJsTemplateId,
+          'user_id': _emailJsPublicKey,
+          'template_params': {
+            'to_email': email,
+            'otp_code': otp,
+            'app_name': 'Techify',
+          },
+        }),
+      );
+
+      if (response.statusCode != 200) {
+        throw Exception('EmailJS (${response.statusCode}): ${response.body}');
       }
-    });
+
+      for (final c in _otpControllers) {
+        c.clear();
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _generatedOtp = otp;
+        _otpExpiresAt = expiresAt;
+        _step = 1;
+      });
+
+      _startResendCountdown();
+
+      _showSuccess(
+        isEn
+            ? '6-digit verification code sent to $email. Check your inbox or spam folder.'
+            : 'Kode verifikasi 6 digit telah dikirim ke $email. Cek kotak masuk atau folder spam.',
+      );
+
+      Future.delayed(const Duration(milliseconds: 120), () {
+        if (mounted) {
+          _otpFocusNodes.first.requestFocus();
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      _showError(
+        isEn ? 'Failed to send OTP email: $e' : 'Gagal mengirim email OTP: $e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
-  void _verifyOtpCode(bool isEn) {
+  Future<void> _verifyOtpCode(bool isEn) async {
+    if (_isSubmitting) return;
+
     final enteredOtp = _otpControllers.map((c) => c.text.trim()).join();
     if (enteredOtp.length < 6) {
       _showError(
@@ -223,22 +241,72 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       return;
     }
 
-    if (enteredOtp != _generatedOtp) {
+    if (_otpExpiresAt != null && DateTime.now().isAfter(_otpExpiresAt!)) {
       _showError(
         isEn
-            ? 'Invalid OTP code. Please check the code again.'
-            : 'Kode OTP tidak sesuai. Periksa kembali kode Anda.',
+            ? 'OTP code has expired. Please request a new code.'
+            : 'Kode OTP sudah kedaluwarsa. Silakan kirim ulang kode baru.',
       );
       return;
     }
 
-    _resendTimer?.cancel();
-    setState(() {
-      _step = 2;
-    });
+    setState(() => _isSubmitting = true);
+
+    try {
+      final email = _emailController.text.trim().toLowerCase();
+      final docRef = FirebaseFirestore.instance
+          .collection('otp_verifications')
+          .doc(email);
+      final snap = await docRef.get();
+
+      final serverOtp = snap.data()?['otp']?.toString() ?? _generatedOtp;
+      final expiryTimestamp = snap.data()?['expiresAt'] as Timestamp?;
+      if (expiryTimestamp != null &&
+          DateTime.now().isAfter(expiryTimestamp.toDate())) {
+        if (!mounted) return;
+        _showError(
+          isEn
+              ? 'OTP code has expired. Please request a new code.'
+              : 'Kode OTP sudah kedaluwarsa. Silakan kirim ulang kode baru.',
+        );
+        return;
+      }
+
+      if (enteredOtp != serverOtp) {
+        if (!mounted) return;
+        _showError(
+          isEn
+              ? 'Invalid OTP code. Please check your email again.'
+              : 'Kode OTP tidak sesuai. Periksa kembali email Anda.',
+        );
+        return;
+      }
+
+      await docRef.update({
+        'verified': true,
+        'verifiedAt': FieldValue.serverTimestamp(),
+      });
+
+      _resendTimer?.cancel();
+      if (!mounted) return;
+      setState(() {
+        _step = 2;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      _showError(
+        isEn ? 'Failed to verify OTP: $e' : 'Gagal memverifikasi OTP: $e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
   Future<void> _saveNewPassword(bool isEn) async {
+    if (_isSubmitting) return;
+
     final newPass = _newPassController.text;
     final confirmPass = _confirmPassController.text;
 
@@ -262,18 +330,35 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
     setState(() => _isSubmitting = true);
 
-    final email = _emailController.text.trim();
-    LocalAuthCredentialsStore.updatePassword(
-      email: email,
-      newPassword: newPass,
-    );
+    try {
+      final email = _emailController.text.trim().toLowerCase();
 
-    await Future.delayed(const Duration(milliseconds: 300));
+      // Catat status verifikasi & kirim tautan konfirmasi resmi Firebase Auth
+      await FirebaseFirestore.instance
+          .collection('otp_verifications')
+          .doc(email)
+          .set({
+            'email': email,
+            'verified': true,
+            'passwordResetRequestedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
 
-    if (!mounted) return;
-    setState(() => _isSubmitting = false);
+      await widget.controller.sendPasswordReset(email);
 
-    Navigator.of(context).pop(email);
+      if (!mounted) return;
+      Navigator.of(context).pop(email);
+    } catch (e) {
+      if (!mounted) return;
+      _showError(
+        isEn
+            ? 'Failed to process password reset: $e'
+            : 'Gagal memproses pengaturan ulang kata sandi: $e',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
   @override
@@ -449,8 +534,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         const SizedBox(height: 6),
         Text(
           isEn
-              ? 'Enter your registered campus email address. We will send a 6-digit OTP verification code to reset your password.'
-              : 'Masukkan alamat email kampus yang terdaftar. Kami akan mengirimkan kode verifikasi OTP 6 digit untuk mengatur ulang kata sandi Anda.',
+              ? 'Enter your registered email address. We will send a 6-digit OTP verification code directly to your inbox.'
+              : 'Masukkan alamat email yang terdaftar. Kami akan mengirimkan kode verifikasi OTP 6 digit langsung ke kotak masuk Anda.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.5, color: subColor),
         ),
         const SizedBox(height: 20),
@@ -498,7 +583,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           width: double.infinity,
           height: 48,
           child: ElevatedButton(
-            onPressed: () => _sendOtpCode(isEn),
+            onPressed: _isSubmitting ? null : () => _sendOtpCode(isEn),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
@@ -507,13 +592,22 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: Text(
-              isEn ? 'Send Verification Code' : 'Kirim Kode Verifikasi',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Text(
+                    isEn ? 'Send Verification Code' : 'Kirim Kode Verifikasi',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
           ),
         ),
         const SizedBox(height: 14),
@@ -576,65 +670,15 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   color: titleColor,
                 ),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: isDark
-                ? AppColors.primary.withValues(alpha: 0.14)
-                : const Color(0xFFF0FDFA),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: isDark
-                  ? AppColors.primary.withValues(alpha: 0.35)
-                  : const Color(0xFF99F6E4),
-            ),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.info_outline_rounded,
-                size: 16,
-                color: AppColors.primary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  isEn
-                      ? 'Demo OTP Code: $_generatedOtp'
-                      : 'Kode OTP Simulasi: $_generatedOtp',
-                  style: GoogleFonts.jetBrainsMono(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primary,
-                  ),
-                ),
-              ),
-              InkWell(
-                onTap: () {
-                  for (int i = 0; i < 6; i++) {
-                    _otpControllers[i].text = _generatedOtp[i];
-                  }
-                  setState(() {});
-                },
-                child: Text(
-                  isEn ? 'Auto-fill' : 'Isi Otomatis',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primary,
-                    decoration: TextDecoration.underline,
-                  ),
-                ),
+              TextSpan(
+                text: isEn
+                    ? ' (valid for 5 minutes).'
+                    : ' (berlaku selama 5 menit).',
               ),
             ],
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: List.generate(6, (index) {
@@ -719,7 +763,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           width: double.infinity,
           height: 48,
           child: ElevatedButton(
-            onPressed: () => _verifyOtpCode(isEn),
+            onPressed: _isSubmitting ? null : () => _verifyOtpCode(isEn),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
@@ -728,13 +772,22 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: Text(
-              isEn ? 'Verify Code' : 'Verifikasi Kode',
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Text(
+                    isEn ? 'Verify Code' : 'Verifikasi Kode',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
           ),
         ),
       ],
@@ -763,8 +816,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         const SizedBox(height: 6),
         Text(
           isEn
-              ? 'Your new password must be at least 6 characters and different from your previous password.'
-              : 'Kata sandi baru minimal 6 karakter dan berbeda dari kata sandi sebelumnya.',
+              ? 'OTP verified. Enter your new password (minimum 6 characters), then confirm via the link sent to your email.'
+              : 'Kode OTP terverifikasi. Masukkan kata sandi baru (minimal 6 karakter), lalu klik tautan konfirmasi di email Anda untuk mengaktifkannya.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.5, color: subColor),
         ),
         const SizedBox(height: 18),

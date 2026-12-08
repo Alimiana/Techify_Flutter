@@ -39,6 +39,94 @@ class TechfiyCourseMeta {
     required this.tasksDone,
   });
 
+  static String _dayToEn(String dayId) {
+    switch (dayId.trim().toLowerCase()) {
+      case 'selasa':
+        return 'Tuesday';
+      case 'rabu':
+        return 'Wednesday';
+      case 'kamis':
+        return 'Thursday';
+      case 'jumat':
+        return 'Friday';
+      case 'sabtu':
+        return 'Saturday';
+      default:
+        return 'Monday';
+    }
+  }
+
+  factory TechfiyCourseMeta.fromFirestore(Map<String, dynamic> data) {
+    final rawCode = (data['code'] ?? 'MK-000').toString().trim().toUpperCase();
+    final code = rawCode.isNotEmpty ? rawCode : 'MK-000';
+
+    final fallback = defaultCourses.firstWhere(
+      (c) => c.code.toUpperCase() == code,
+      orElse: () => const TechfiyCourseMeta(
+        code: 'MK-000',
+        nameId: 'Mata Kuliah',
+        nameEn: 'Course',
+        lecturer: 'Dosen Pengampu',
+        sks: 3,
+        dayId: 'Senin',
+        dayEn: 'Monday',
+        timeRange: '08:00 - 10:30',
+        roomId: 'Ruang Kuliah',
+        roomEn: 'Classroom',
+        attended: 0,
+        totalSessions: 14,
+        sick: 0,
+        permit: 0,
+        alpha: 0,
+        statusId: 'Terjadwal',
+        statusEn: 'Scheduled',
+        tasksDone: '0/0 tugas',
+      ),
+    );
+
+    final titleId = (data['title'] ?? '').toString().trim();
+    final titleEn = (data['titleEn'] ?? '').toString().trim();
+    final lecturer = (data['lecturerName'] ?? '').toString().trim();
+    final dayId = (data['day'] ?? '').toString().trim();
+    final timeRange = (data['timeRange'] ?? '').toString().trim();
+    final room = (data['room'] ?? '').toString().trim();
+
+    final resolvedNameId = titleId.isNotEmpty ? titleId : fallback.nameId;
+    final resolvedNameEn = titleEn.isNotEmpty
+        ? titleEn
+        : (resolvedNameId.toLowerCase() == fallback.nameId.toLowerCase()
+              ? fallback.nameEn
+              : resolvedNameId);
+
+    final resolvedDayId = dayId.isNotEmpty ? dayId : fallback.dayId;
+    final resolvedRoomId = room.isNotEmpty ? room : fallback.roomId;
+    final resolvedRoomEn =
+        resolvedRoomId.toLowerCase() == fallback.roomId.toLowerCase()
+        ? fallback.roomEn
+        : resolvedRoomId;
+
+    return TechfiyCourseMeta(
+      code: code,
+      nameId: resolvedNameId,
+      nameEn: resolvedNameEn,
+      lecturer: lecturer.isNotEmpty ? lecturer : fallback.lecturer,
+      sks: (data['sks'] as num?)?.toInt() ?? fallback.sks,
+      dayId: resolvedDayId,
+      dayEn: _dayToEn(resolvedDayId),
+      timeRange: timeRange.isNotEmpty ? timeRange : fallback.timeRange,
+      roomId: resolvedRoomId,
+      roomEn: resolvedRoomEn,
+      attended: fallback.attended,
+      totalSessions: fallback.totalSessions,
+      sick: fallback.sick,
+      permit: fallback.permit,
+      alpha: fallback.alpha,
+      statusId: fallback.statusId,
+      statusEn: fallback.statusEn,
+      tasksDone: fallback.tasksDone,
+    );
+  }
+
   static const List<TechfiyCourseMeta> defaultCourses = [
     TechfiyCourseMeta(
       code: 'PTI-201',

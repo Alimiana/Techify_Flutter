@@ -1,12 +1,10 @@
-enum AppRole {
-  mahasiswa,
-  dosen,
-  admin,
-}
+enum AppRole { mahasiswa, dosen, admin }
 
 class UserProfile {
   final String id;
   final String name;
+  final String email;
+  final String identityNumber;
   final AppRole role;
   final int xp;
   final String subtitleId;
@@ -16,6 +14,8 @@ class UserProfile {
     required this.id,
     required this.name,
     required this.role,
+    this.email = '',
+    this.identityNumber = '',
     this.xp = 0,
     this.subtitleId = 'Peserta Pembelajaran TECHFIY',
     this.subtitleEn = 'TECHFIY Learning Member',
@@ -46,6 +46,8 @@ class UserProfile {
   UserProfile copyWith({
     String? id,
     String? name,
+    String? email,
+    String? identityNumber,
     AppRole? role,
     int? xp,
     String? subtitleId,
@@ -54,6 +56,8 @@ class UserProfile {
     return UserProfile(
       id: id ?? this.id,
       name: name ?? this.name,
+      email: email ?? this.email,
+      identityNumber: identityNumber ?? this.identityNumber,
       role: role ?? this.role,
       xp: xp ?? this.xp,
       subtitleId: subtitleId ?? this.subtitleId,
@@ -65,6 +69,8 @@ class UserProfile {
     return {
       'id': id,
       'name': name,
+      'email': email,
+      'identityNumber': identityNumber,
       'role': role.name,
       'xp': xp,
       'subtitleId': subtitleId,
@@ -82,9 +88,12 @@ class UserProfile {
     return UserProfile(
       id: (map['id'] ?? '').toString(),
       name: (map['name'] ?? '').toString(),
+      email: (map['email'] ?? '').toString(),
+      identityNumber: (map['identityNumber'] ?? '').toString(),
       role: parsedRole,
       xp: (map['xp'] as num?)?.toInt() ?? 0,
-      subtitleId: (map['subtitleId'] ?? 'Peserta Pembelajaran TECHFIY').toString(),
+      subtitleId: (map['subtitleId'] ?? 'Peserta Pembelajaran TECHFIY')
+          .toString(),
       subtitleEn: (map['subtitleEn'] ?? 'TECHFIY Learning Member').toString(),
     );
   }

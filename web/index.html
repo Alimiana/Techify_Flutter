@@ -1,46 +1,250 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Techify LMS - Platform Pembelajaran Digital">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="techfiy_app">
+  <meta name="apple-mobile-web-app-title" content="Techify LMS">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>techfiy_app</title>
+  <title>Techify LMS</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    :root {
+      --bg-canvas: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --sk-blue: #e0f2fe;
+      --sk-teal: #ccfbf1;
+      --accent: #0d9488;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-canvas: #0b1120;
+        --surface: #111827;
+        --border: #1e293b;
+        --sk-blue: #132a3a;
+        --sk-teal: #134e4a;
+        --accent: #2dd4bf;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-canvas);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+
+    #techfiy-boot-skeleton {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      background: var(--bg-canvas);
+      z-index: 9999;
+      transition: opacity 0.28s ease;
+    }
+
+    #techfiy-boot-skeleton.fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sk-pulse {
+      border-radius: 10px;
+      animation: techfiy-pulse 1.15s ease-in-out infinite alternate;
+    }
+
+    @keyframes techfiy-pulse {
+      0% { background-color: var(--sk-blue); }
+      100% { background-color: var(--sk-teal); }
+    }
+
+    /* Sidebar Desktop */
+    .sk-sidebar {
+      width: 232px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sk-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 0 4px;
+    }
+
+    .sk-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--accent);
+    }
+
+    /* Area Utama */
+    .sk-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .sk-topbar {
+      height: 54px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .sk-container {
+      width: 100%;
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sk-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+
+    .sk-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sk-hero {
+      border-radius: 18px;
+      padding: 22px;
+      background: linear-gradient(135deg, #0f766e, #0d9488);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sk-hero-bar {
+      background: rgba(255, 255, 255, 0.24);
+      border-radius: 8px;
+    }
+
+    @media (max-width: 859px) {
+      .sk-sidebar { display: none; }
+      .sk-topbar { padding: 0 16px; }
+      .sk-container { padding: 18px 16px; }
+      .sk-grid-4 { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
+  <div id="techfiy-boot-skeleton" aria-hidden="true">
+    <aside class="sk-sidebar">
+      <div class="sk-brand">
+        <div class="sk-logo"></div>
+        <div class="sk-pulse" style="width: 95px; height: 18px;"></div>
+      </div>
+      <div class="sk-pulse" style="height: 38px;"></div>
+      <div class="sk-pulse" style="height: 38px;"></div>
+      <div class="sk-pulse" style="height: 38px;"></div>
+      <div class="sk-pulse" style="height: 38px;"></div>
+    </aside>
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+    <main class="sk-main">
+      <header class="sk-topbar">
+        <div class="sk-pulse" style="width: 210px; height: 14px;"></div>
+        <div class="sk-pulse" style="width: 110px; height: 28px; border-radius: 8px;"></div>
+      </header>
+
+      <div class="sk-container">
+        <div>
+          <div class="sk-pulse" style="width: 220px; height: 22px; margin-bottom: 8px;"></div>
+          <div class="sk-pulse" style="width: 300px; height: 13px;"></div>
+        </div>
+
+        <div class="sk-hero">
+          <div class="sk-hero-bar" style="width: 90px; height: 12px;"></div>
+          <div class="sk-hero-bar" style="width: 150px; height: 26px;"></div>
+          <div class="sk-hero-bar" style="width: 100%; height: 9px; border-radius: 999px;"></div>
+        </div>
+
+        <div class="sk-grid-4">
+          <div class="sk-card">
+            <div class="sk-pulse" style="width: 34px; height: 34px;"></div>
+            <div class="sk-pulse" style="width: 48px; height: 22px;"></div>
+            <div class="sk-pulse" style="width: 85px; height: 12px;"></div>
+          </div>
+          <div class="sk-card">
+            <div class="sk-pulse" style="width: 34px; height: 34px;"></div>
+            <div class="sk-pulse" style="width: 48px; height: 22px;"></div>
+            <div class="sk-pulse" style="width: 85px; height: 12px;"></div>
+          </div>
+          <div class="sk-card">
+            <div class="sk-pulse" style="width: 34px; height: 34px;"></div>
+            <div class="sk-pulse" style="width: 48px; height: 22px;"></div>
+            <div class="sk-pulse" style="width: 85px; height: 12px;"></div>
+          </div>
+          <div class="sk-card">
+            <div class="sk-pulse" style="width: 34px; height: 34px;"></div>
+            <div class="sk-pulse" style="width: 48px; height: 22px;"></div>
+            <div class="sk-pulse" style="width: 85px; height: 12px;"></div>
+          </div>
+        </div>
+
+        <div class="sk-card">
+          <div class="sk-pulse" style="width: 200px; height: 16px;"></div>
+          <div class="sk-pulse" style="width: 100%; height: 52px;"></div>
+          <div class="sk-pulse" style="width: 100%; height: 52px;"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var splash = document.getElementById('techfiy-boot-skeleton');
+      if (splash) {
+        splash.classList.add('fade-out');
+        setTimeout(function () {
+          if (splash && splash.parentNode) {
+            splash.parentNode.removeChild(splash);
+          }
+        }, 300);
+      }
+      document.body.style.overflow = 'auto';
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
