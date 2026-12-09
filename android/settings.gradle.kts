@@ -27,3 +27,15 @@ plugins {
 }
 
 include(":app")
+
+gradle.beforeProject {
+    afterEvaluate {
+        extensions.findByName("android")?.let { ext ->
+            listOf("setCompileSdk", "setCompileSdkVersion", "compileSdkVersion").forEach { name ->
+                ext.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 1 }?.let { m ->
+                    try { m.invoke(ext, 36) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+}
