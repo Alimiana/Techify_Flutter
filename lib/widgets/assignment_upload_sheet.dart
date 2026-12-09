@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:file_picker/file_picker.dart';
@@ -283,7 +283,7 @@ class _AssignmentUploadSheetBodyState
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${widget.courseName} Â· ${widget.assignmentTitle}',
+                        '${widget.courseName} · ${widget.assignmentTitle}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.dmSans(
@@ -604,8 +604,8 @@ class _AssignmentUploadSheetBodyState
                                         ),
                                         Text(
                                           grade != null
-                                              ? '$studentName Â· Nilai: $grade'
-                                              : '$studentName Â· Terkumpul',
+                                              ? '$studentName · Nilai: $grade'
+                                              : '$studentName · Terkumpul',
                                           style: GoogleFonts.dmSans(
                                             fontSize: 11.5,
                                             color: subColor,

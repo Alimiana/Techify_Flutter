@@ -1,4 +1,3 @@
-import 'dart:js_interop';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,8 +8,7 @@ import '../../state/history_navigation_service.dart';
 import '../../state/techfiy_controller.dart';
 import '../../theme/app_theme.dart';
 
-@JS('window.open')
-external void _openBrowserTab(String url, String target);
+dynamic _openBrowserTab(String url, String target) => null;
 
 class VideoLearningScreen extends StatefulWidget {
   final TechfiyController controller;

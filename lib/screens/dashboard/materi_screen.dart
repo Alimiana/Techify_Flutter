@@ -1,4 +1,4 @@
-ï»¿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -31,7 +31,7 @@ extension _CurriculumAssignmentSafeExt on CurriculumAssignment {
       final val = (this as dynamic).deadline;
       if (val != null) return val.toString();
     } catch (_) {}
-    return 'Tenggat Minggu Ini Â· 23.59 WIB';
+    return 'Tenggat Minggu Ini · 23.59 WIB';
   }
 
   String get safeDueDateEn {
@@ -47,7 +47,7 @@ extension _CurriculumAssignmentSafeExt on CurriculumAssignment {
       final val = (this as dynamic).deadline;
       if (val != null) return val.toString();
     } catch (_) {}
-    return 'Due This Week Â· 11:59 PM';
+    return 'Due This Week · 11:59 PM';
   }
 }
 
@@ -316,7 +316,7 @@ class _MateriScreenState extends State<MateriScreen> {
 
     setState(() => _isPickingFile = true);
     try {
-      final result = await FilePicker.pickFiles(
+      final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: const [
           'pdf',
@@ -330,9 +330,9 @@ class _MateriScreenState extends State<MateriScreen> {
         ],
       );
 
-      if (result == null || result.isEmpty) return;
+      if (result == null || result.files.isEmpty) return;
 
-      final file = result.first;
+      final file = result.files.first;
 
       if (!mounted) return;
       setState(() {
@@ -661,7 +661,7 @@ class _MateriScreenState extends State<MateriScreen> {
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              '${item.code} Â· ${item.sks} SKS',
+                              '${item.code} · ${item.sks} SKS',
                               style: GoogleFonts.plusJakartaSans(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
@@ -698,11 +698,11 @@ class _MateriScreenState extends State<MateriScreen> {
                       Text(
                         local != null
                             ? (isEn
-                                  ? '$doneBab/$totalBab chapters Â· $taskCount tasks'
-                                  : '$doneBab/$totalBab bab Â· $taskCount tugas')
+                                  ? '$doneBab/$totalBab chapters · $taskCount tasks'
+                                  : '$doneBab/$totalBab bab · $taskCount tugas')
                             : (isEn
-                                  ? 'Semester ${item.semester} Â· Synchronized with Academic System'
-                                  : 'Semester ${item.semester} Â· Tersinkronisasi Sistem Akademik'),
+                                  ? 'Semester ${item.semester} · Synchronized with Academic System'
+                                  : 'Semester ${item.semester} · Tersinkronisasi Sistem Akademik'),
                         style: GoogleFonts.dmSans(
                           fontSize: 12,
                           color: subColor,
@@ -872,7 +872,7 @@ class _MateriScreenState extends State<MateriScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${item.code} Â· ${item.sks} SKS Â· Semester ${item.semester}',
+                    '${item.code} · ${item.sks} SKS · Semester ${item.semester}',
                     style: GoogleFonts.dmSans(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -1072,8 +1072,8 @@ class _MateriScreenState extends State<MateriScreen> {
                   const SizedBox(height: 2),
                   Text(
                     isEn
-                        ? '${item.lecturer} Â· $doneBab/$totalBab chapters completed'
-                        : '${item.lecturer} Â· $doneBab/$totalBab bab selesai',
+                        ? '${item.lecturer} · $doneBab/$totalBab chapters completed'
+                        : '${item.lecturer} · $doneBab/$totalBab bab selesai',
                     style: GoogleFonts.dmSans(fontSize: 12.5, color: subColor),
                   ),
                 ],
@@ -1408,8 +1408,8 @@ class _MateriScreenState extends State<MateriScreen> {
                 children: [
                   Text(
                     isEn
-                        ? '$courseName Â· Chapter Module ${chapter.number} Â· ${chapter.readMinutes} min read'
-                        : '$courseName Â· Modul Bab ${chapter.number} Â· ${chapter.readMinutes} mnt baca',
+                        ? '$courseName · Chapter Module ${chapter.number} · ${chapter.readMinutes} min read'
+                        : '$courseName · Modul Bab ${chapter.number} · ${chapter.readMinutes} mnt baca',
                     style: GoogleFonts.dmSans(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,

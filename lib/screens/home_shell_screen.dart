@@ -1,4 +1,3 @@
-import 'dart:js_interop';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -20,8 +19,7 @@ import 'dashboard/quiz_selection_screen.dart';
 import 'dashboard/video_learning_screen.dart';
 import 'dashboard/xp_detail_screen.dart';
 
-@JS('window.open')
-external void _openExternalBrowserTab(String url, String target);
+dynamic _openExternalBrowserTab(String url, String target) => null;
 
 enum _DashboardSubPage {
   none,
@@ -228,11 +226,13 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
     }
   }
 
-  void _handleLogout() {
+  Future<void> _handleLogout() async {
     try {
-      (c as dynamic).logout();
+      await c.logout();
     } catch (_) {
-      Navigator.of(context).maybePop();
+      if (mounted) {
+        Navigator.of(context).maybePop();
+      }
     }
   }
 
@@ -414,447 +414,463 @@ class _HomeShellScreenState extends State<HomeShellScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Jika user memiliki peran Admin, langsung tampilkan Admin Console
-    if (c.currentUser?.role == AppRole.admin) {
-      return AdminDashboardScreen(controller: c, onLogout: _handleLogout);
-    }
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        // Jika user memiliki peran Admin, langsung tampilkan Admin Console
+        if (c.currentUser?.role == AppRole.admin) {
+          return AdminDashboardScreen(controller: c, onLogout: _handleLogout);
+        }
 
-    final isEn = c.isEnglish;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isDesktop = MediaQuery.of(context).size.width >= 860;
+        final isEn = c.isEnglish;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final isDesktop = MediaQuery.of(context).size.width >= 860;
 
-    final surfaceColor = isDark ? AppColors.darkSurface : Colors.white;
-    final borderColor = isDark ? AppColors.darkBorder : const Color(0xFFE2E8F0);
-    final titleColor = isDark
-        ? AppColors.darkTextPrimary
-        : const Color(0xFF0F172A);
-    final subColor = isDark
-        ? AppColors.darkTextSecondary
-        : const Color(0xFF64748B);
+        final surfaceColor = isDark ? AppColors.darkSurface : Colors.white;
+        final borderColor = isDark
+            ? AppColors.darkBorder
+            : const Color(0xFFE2E8F0);
+        final titleColor = isDark
+            ? AppColors.darkTextPrimary
+            : const Color(0xFF0F172A);
+        final subColor = isDark
+            ? AppColors.darkTextSecondary
+            : const Color(0xFF64748B);
 
-    final userName = c.currentUser?.name ?? 'Alimiana';
-    final roleDisplay =
-        c.currentUser?.roleLabel(isEnglish: isEn) ??
-        (isEn ? 'Student' : 'Mahasiswa');
-    final initials = userName.trim().length >= 2
-        ? userName.trim().substring(0, 2).toUpperCase()
-        : 'AL';
+        final userName = c.currentUser?.name ?? 'Alimiana';
+        final roleDisplay =
+            c.currentUser?.roleLabel(isEnglish: isEn) ??
+            (isEn ? 'Student' : 'Mahasiswa');
+        final initials = userName.trim().length >= 2
+            ? userName.trim().substring(0, 2).toUpperCase()
+            : 'AL';
 
-    final navItems = [
-      _NavMenuItem(index: 0, icon: Icons.grid_view_rounded, label: 'Dashboard'),
-      _NavMenuItem(
-        index: 1,
-        icon: Icons.school_outlined,
-        label: isEn ? 'Classes' : 'Kelas',
-      ),
-      _NavMenuItem(
-        index: 2,
-        icon: Icons.menu_book_outlined,
-        label: isEn ? 'Materials' : 'Materi',
-      ),
-      _NavMenuItem(
-        index: 3,
-        icon: Icons.chat_bubble_outline_rounded,
-        label: isEn ? 'Discussion' : 'Diskusi',
-      ),
-      _NavMenuItem(
-        index: 4,
-        icon: Icons.person_outline_rounded,
-        label: isEn ? 'Profile' : 'Profil',
-      ),
-    ];
-
-    if (!isDesktop) {
-      return Scaffold(
-        backgroundColor: isDark ? AppColors.darkBgCanvas : AppColors.bgCanvas,
-        appBar: AppBar(
-          backgroundColor: surfaceColor,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(1),
-            child: Container(height: 1, color: borderColor),
+        final navItems = [
+          _NavMenuItem(
+            index: 0,
+            icon: Icons.grid_view_rounded,
+            label: 'Dashboard',
           ),
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _activeSectionTitle(isEn),
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: titleColor,
-                ),
-              ),
-              Text(
-                'Pendidikan Teknologi Informasi',
-                style: GoogleFonts.dmSans(fontSize: 11, color: subColor),
-              ),
-            ],
+          _NavMenuItem(
+            index: 1,
+            icon: Icons.school_outlined,
+            label: isEn ? 'Classes' : 'Kelas',
           ),
-          actions: [
-            if (_isOnDashboardHome)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: Material(
-                  color: surfaceColor,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(color: borderColor),
-                  ),
-                  child: InkWell(
-                    onTap: () => setState(
-                      () => _subPage = _DashboardSubPage.notifications,
+          _NavMenuItem(
+            index: 2,
+            icon: Icons.menu_book_outlined,
+            label: isEn ? 'Materials' : 'Materi',
+          ),
+          _NavMenuItem(
+            index: 3,
+            icon: Icons.chat_bubble_outline_rounded,
+            label: isEn ? 'Discussion' : 'Diskusi',
+          ),
+          _NavMenuItem(
+            index: 4,
+            icon: Icons.person_outline_rounded,
+            label: isEn ? 'Profile' : 'Profil',
+          ),
+        ];
+
+        if (!isDesktop) {
+          return Scaffold(
+            backgroundColor: isDark
+                ? AppColors.darkBgCanvas
+                : AppColors.bgCanvas,
+            appBar: AppBar(
+              backgroundColor: surfaceColor,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Container(height: 1, color: borderColor),
+              ),
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _activeSectionTitle(isEn),
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: titleColor,
                     ),
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Icon(
-                        Icons.notifications_none_rounded,
-                        size: 19,
-                        color: titleColor,
+                  ),
+                  Text(
+                    'Pendidikan Teknologi Informasi',
+                    style: GoogleFonts.dmSans(fontSize: 11, color: subColor),
+                  ),
+                ],
+              ),
+              actions: [
+                if (_isOnDashboardHome)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Material(
+                      color: surfaceColor,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: borderColor),
+                      ),
+                      child: InkWell(
+                        onTap: () => setState(
+                          () => _subPage = _DashboardSubPage.notifications,
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: Icon(
+                            Icons.notifications_none_rounded,
+                            size: 19,
+                            color: titleColor,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-          ],
-        ),
-        body: _buildActiveBody(),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _currentIndex,
-          onDestinationSelected: _selectMainTab,
-          backgroundColor: surfaceColor,
-          indicatorColor: isDark
-              ? AppColors.primary.withValues(alpha: 0.28)
-              : const Color(0xFFE6F7F2),
-          destinations: navItems
-              .map(
-                (item) => NavigationDestination(
-                  icon: Icon(item.icon, color: subColor),
-                  selectedIcon: Icon(
-                    item.icon,
-                    color: isDark ? AppColors.darkPrimary : AppColors.primary,
-                  ),
-                  label: item.label,
-                ),
-              )
-              .toList(),
-        ),
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBgCanvas : AppColors.bgCanvas,
-      body: Row(
-        children: [
-          // Sidebar Kiri
-          Container(
-            width: 224,
-            decoration: BoxDecoration(
-              color: surfaceColor,
-              border: Border(right: BorderSide(color: borderColor)),
+              ],
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-                  child: _currentIndex == 0
-                      ? Row(
-                          children: [
-                            Container(
-                              width: 30,
-                              height: 30,
-                              decoration: BoxDecoration(
-                                color: AppColors.primary,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Center(
-                                child: Text(
-                                  'T',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
+            body: _buildActiveBody(),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: _currentIndex,
+              onDestinationSelected: _selectMainTab,
+              backgroundColor: surfaceColor,
+              indicatorColor: isDark
+                  ? AppColors.primary.withValues(alpha: 0.28)
+                  : const Color(0xFFE6F7F2),
+              destinations: navItems
+                  .map(
+                    (item) => NavigationDestination(
+                      icon: Icon(item.icon, color: subColor),
+                      selectedIcon: Icon(
+                        item.icon,
+                        color: isDark
+                            ? AppColors.darkPrimary
+                            : AppColors.primary,
+                      ),
+                      label: item.label,
+                    ),
+                  )
+                  .toList(),
+            ),
+          );
+        }
+
+        return Scaffold(
+          backgroundColor: isDark ? AppColors.darkBgCanvas : AppColors.bgCanvas,
+          body: Row(
+            children: [
+              // Sidebar Kiri
+              Container(
+                width: 224,
+                decoration: BoxDecoration(
+                  color: surfaceColor,
+                  border: Border(right: BorderSide(color: borderColor)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                      child: _currentIndex == 0
+                          ? Row(
+                              children: [
+                                Container(
+                                  width: 30,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      'T',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              'Techify',
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Techify',
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: titleColor,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              _activeSectionTitle(isEn),
                               style: GoogleFonts.plusJakartaSans(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
                                 color: titleColor,
                               ),
                             ),
-                          ],
-                        )
-                      : Text(
-                          _activeSectionTitle(isEn),
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: titleColor,
-                          ),
-                        ),
-                ),
+                    ),
 
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Column(
-                    children: navItems.map((item) {
-                      final isActive = _currentIndex == item.index;
-                      final activeBg = isDark
-                          ? AppColors.primary.withValues(alpha: 0.24)
-                          : const Color(0xFFE6F7F2);
-                      final activeBorder = isDark
-                          ? AppColors.primary.withValues(alpha: 0.45)
-                          : const Color(0xFFCCFBF1);
-                      final activeContentColor = isDark
-                          ? const Color(0xFF5EEAD4)
-                          : const Color(0xFF0E7A5F);
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Column(
+                        children: navItems.map((item) {
+                          final isActive = _currentIndex == item.index;
+                          final activeBg = isDark
+                              ? AppColors.primary.withValues(alpha: 0.24)
+                              : const Color(0xFFE6F7F2);
+                          final activeBorder = isDark
+                              ? AppColors.primary.withValues(alpha: 0.45)
+                              : const Color(0xFFCCFBF1);
+                          final activeContentColor = isDark
+                              ? const Color(0xFF5EEAD4)
+                              : const Color(0xFF0E7A5F);
 
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Material(
-                          color: isActive ? activeBg : Colors.transparent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: BorderSide(
-                              color: isActive
-                                  ? activeBorder
-                                  : Colors.transparent,
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Material(
+                              color: isActive ? activeBg : Colors.transparent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: isActive
+                                      ? activeBorder
+                                      : Colors.transparent,
+                                ),
+                              ),
+                              child: InkWell(
+                                onTap: () => _selectMainTab(item.index),
+                                hoverColor: isDark
+                                    ? AppColors.primary.withValues(alpha: 0.14)
+                                    : const Color(0xFFF0FDFA),
+                                splashColor: isDark
+                                    ? AppColors.primary.withValues(alpha: 0.24)
+                                    : const Color(0xFFCCFBF1),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        item.icon,
+                                        size: 18,
+                                        color: isActive
+                                            ? activeContentColor
+                                            : subColor,
+                                      ),
+                                      const SizedBox(width: 11),
+                                      Text(
+                                        item.label,
+                                        style: GoogleFonts.plusJakartaSans(
+                                          fontSize: 13.5,
+                                          fontWeight: isActive
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: isActive
+                                              ? activeContentColor
+                                              : subColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+
+                    const Spacer(),
+
+                    Divider(height: 1, color: borderColor),
+
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        children: [
+                          Material(
+                            color: surfaceColor,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: BorderSide(color: borderColor),
+                            ),
+                            child: InkWell(
+                              onTap: _handleToggleLanguage,
+                              borderRadius: BorderRadius.circular(10),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 9,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.language_rounded,
+                                      size: 16,
+                                      color: subColor,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        isEn ? 'Language' : 'Bahasa',
+                                        style: GoogleFonts.dmSans(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: titleColor,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      isEn ? 'EN' : 'ID',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                          child: InkWell(
-                            onTap: () => _selectMainTab(item.index),
-                            hoverColor: isDark
-                                ? AppColors.primary.withValues(alpha: 0.14)
-                                : const Color(0xFFF0FDFA),
-                            splashColor: isDark
-                                ? AppColors.primary.withValues(alpha: 0.24)
-                                : const Color(0xFFCCFBF1),
+                          const SizedBox(height: 10),
+                          InkWell(
+                            onTap: () => _selectMainTab(4),
                             borderRadius: BorderRadius.circular(10),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
+                                horizontal: 6,
+                                vertical: 6,
                               ),
                               child: Row(
                                 children: [
-                                  Icon(
-                                    item.icon,
-                                    size: 18,
-                                    color: isActive
-                                        ? activeContentColor
-                                        : subColor,
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primary,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        initials,
+                                        style: GoogleFonts.plusJakartaSans(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                  const SizedBox(width: 11),
-                                  Text(
-                                    item.label,
-                                    style: GoogleFonts.plusJakartaSans(
-                                      fontSize: 13.5,
-                                      fontWeight: isActive
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: isActive
-                                          ? activeContentColor
-                                          : subColor,
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          userName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.plusJakartaSans(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: titleColor,
+                                          ),
+                                        ),
+                                        Text(
+                                          '$roleDisplay · Lv.$_level',
+                                          style: GoogleFonts.dmSans(
+                                            fontSize: 11,
+                                            color: subColor,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-
-                const Spacer(),
-
-                Divider(height: 1, color: borderColor),
-
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    children: [
-                      Material(
-                        color: surfaceColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: BorderSide(color: borderColor),
-                        ),
-                        child: InkWell(
-                          onTap: _handleToggleLanguage,
-                          borderRadius: BorderRadius.circular(10),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 9,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.language_rounded,
-                                  size: 16,
-                                  color: subColor,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    isEn ? 'Language' : 'Bahasa',
-                                    style: GoogleFonts.dmSans(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: titleColor,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  isEn ? 'EN' : 'ID',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.primary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+                        ],
                       ),
-                      const SizedBox(height: 10),
-                      InkWell(
-                        onTap: () => _selectMainTab(4),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 6,
-                          ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Konten Utama Kanan
+              Expanded(
+                child: Column(
+                  children: [
+                    Container(
+                      height: 54,
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        border: Border(bottom: BorderSide(color: borderColor)),
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 940),
                           child: Row(
                             children: [
-                              Container(
-                                width: 34,
-                                height: 34,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.primary,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    initials,
-                                    style: GoogleFonts.plusJakartaSans(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
-                                  ),
+                              Text(
+                                'Pendidikan Teknologi Informasi',
+                                style: GoogleFonts.dmSans(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: subColor,
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      userName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w700,
+                              const Spacer(),
+                              if (_isOnDashboardHome)
+                                Material(
+                                  color: surfaceColor,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    side: BorderSide(color: borderColor),
+                                  ),
+                                  child: InkWell(
+                                    onTap: () => setState(
+                                      () => _subPage =
+                                          _DashboardSubPage.notifications,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: Icon(
+                                        Icons.notifications_none_rounded,
+                                        size: 18,
                                         color: titleColor,
                                       ),
                                     ),
-                                    Text(
-                                      '$roleDisplay · Lv.$_level',
-                                      style: GoogleFonts.dmSans(
-                                        fontSize: 11,
-                                        color: subColor,
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Konten Utama Kanan
-          Expanded(
-            child: Column(
-              children: [
-                Container(
-                  height: 54,
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  decoration: BoxDecoration(
-                    color: surfaceColor,
-                    border: Border(bottom: BorderSide(color: borderColor)),
-                  ),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 940),
-                      child: Row(
-                        children: [
-                          Text(
-                            'Pendidikan Teknologi Informasi',
-                            style: GoogleFonts.dmSans(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: subColor,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (_isOnDashboardHome)
-                            Material(
-                              color: surfaceColor,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                side: BorderSide(color: borderColor),
-                              ),
-                              child: InkWell(
-                                onTap: () => setState(
-                                  () => _subPage =
-                                      _DashboardSubPage.notifications,
-                                ),
-                                borderRadius: BorderRadius.circular(10),
-                                child: SizedBox(
-                                  width: 36,
-                                  height: 36,
-                                  child: Icon(
-                                    Icons.notifications_none_rounded,
-                                    size: 18,
-                                    color: titleColor,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
                     ),
-                  ),
+                    Expanded(child: _buildActiveBody()),
+                  ],
                 ),
-                Expanded(child: _buildActiveBody()),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

@@ -70,6 +70,7 @@ class LessonTopic {
 
 class CourseChapter {
   final String id;
+  final String courseCode;
   final int chapterNumber;
   final String titleId;
   final String titleEn;
@@ -77,6 +78,7 @@ class CourseChapter {
 
   const CourseChapter({
     required this.id,
+    this.courseCode = 'PTI-201',
     required this.chapterNumber,
     required this.titleId,
     required this.titleEn,
@@ -92,6 +94,7 @@ class CourseChapter {
 
   CourseChapter copyWith({
     String? id,
+    String? courseCode,
     int? chapterNumber,
     String? titleId,
     String? titleEn,
@@ -99,6 +102,7 @@ class CourseChapter {
   }) {
     return CourseChapter(
       id: id ?? this.id,
+      courseCode: courseCode ?? this.courseCode,
       chapterNumber: chapterNumber ?? this.chapterNumber,
       titleId: titleId ?? this.titleId,
       titleEn: titleEn ?? this.titleEn,
@@ -109,6 +113,7 @@ class CourseChapter {
   Map<String, dynamic> toMap() {
     return {
       'id': id,
+      'courseCode': courseCode,
       'chapterNumber': chapterNumber,
       'titleId': titleId,
       'titleEn': titleEn,
@@ -122,18 +127,63 @@ class CourseChapter {
   }) {
     final rawTopics = map['topics'] as List<dynamic>? ?? const [];
     final parsedTopics = rawTopics
-        .where((item) => item is Map)
-        .map(
-          (item) => LessonTopic.fromMap(Map<String, dynamic>.from(item as Map)),
-        )
+        .whereType()
+        .map((item) => LessonTopic.fromMap(Map<String, dynamic>.from(item)))
         .toList();
 
     return CourseChapter(
       id: (map['id'] ?? fallbackId ?? '').toString(),
+      courseCode: (map['courseCode'] ?? 'PTI-201').toString(),
       chapterNumber: (map['chapterNumber'] as num?)?.toInt() ?? 1,
       titleId: (map['titleId'] ?? '').toString(),
       titleEn: (map['titleEn'] ?? '').toString(),
       topics: parsedTopics,
     );
   }
+}
+
+class QuizQuestion {
+  final String id;
+  final String questionId;
+  final String questionEn;
+  final List<String> optionsId;
+  final List<String> optionsEn;
+  final int correctIndex;
+  final String explanationId;
+  final String explanationEn;
+
+  const QuizQuestion({
+    required this.id,
+    required this.questionId,
+    required this.questionEn,
+    required this.optionsId,
+    required this.optionsEn,
+    required this.correctIndex,
+    required this.explanationId,
+    required this.explanationEn,
+  });
+}
+
+class QuizAttemptResult {
+  final String attemptKey;
+  final String courseCode;
+  final String chapterId;
+  final bool isPosttest;
+  final List<QuizQuestion> questions;
+  final List<int> selectedAnswers;
+  final int correctCount;
+  final int score;
+  final DateTime completedAt;
+
+  const QuizAttemptResult({
+    required this.attemptKey,
+    required this.courseCode,
+    required this.chapterId,
+    required this.isPosttest,
+    required this.questions,
+    required this.selectedAnswers,
+    required this.correctCount,
+    required this.score,
+    required this.completedAt,
+  });
 }

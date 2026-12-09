@@ -9,9 +9,20 @@ import '../data/initial_data.dart';
 import '../models/activity_log.dart';
 import '../models/course_module.dart';
 import '../models/discussion_item.dart';
+import '../models/techfiy_course_meta.dart';
 import '../models/user_profile.dart';
 
+typedef JsonMap = Map<String, dynamic>;
+typedef FirestoreQuerySnapshot = QuerySnapshot<JsonMap>;
+
 class TechfiyController extends ChangeNotifier {
+  void updateUserName(String name) {
+    final clean = name.trim();
+    if (currentUser == null || clean.isEmpty) return;
+    currentUser = currentUser!.copyWith(name: clean);
+    notifyListeners();
+  }
+
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
@@ -24,6 +35,7 @@ class TechfiyController extends ChangeNotifier {
   final List<CourseChapter> chapters = [];
   final List<DiscussionPost> discussions = [];
   final List<ActivityLog> activities = [];
+  final Map<String, QuizAttemptResult> quizResults = {};
 
   Timer? _splashTimer;
   StreamSubscription<User?>? _authSub;
@@ -36,7 +48,7 @@ class TechfiyController extends ChangeNotifier {
     _listenAuthChanges();
   }
 
-  Future<Map<String, dynamic>?> _findPreRegisteredUser(String email) async {
+  Future<JsonMap?> _findPreRegisteredUser(String email) async {
     final cleanEmail = email.trim().toLowerCase();
     if (cleanEmail.isEmpty) return null;
 
@@ -64,6 +76,7 @@ class TechfiyController extends ChangeNotifier {
       if (firebaseUser == null) {
         if (currentUser != null && !currentUser!.id.startsWith('user_')) {
           currentUser = null;
+          quizResults.clear();
           notifyListeners();
         }
         return;
@@ -79,6 +92,7 @@ class TechfiyController extends ChangeNotifier {
         if (doc.exists && doc.data() != null) {
           currentUser = UserProfile.fromMap(doc.data()!);
           notifyListeners();
+          await _loadUserQuizResultsFromFirestore(firebaseUser.uid);
         } else if (firebaseUser.email != null) {
           final preReg = await _findPreRegisteredUser(firebaseUser.email!);
           if (preReg != null) {
@@ -88,6 +102,7 @@ class TechfiyController extends ChangeNotifier {
               'email': firebaseUser.email,
             });
             notifyListeners();
+            await _loadUserQuizResultsFromFirestore(firebaseUser.uid);
           }
         }
       } catch (_) {
@@ -152,7 +167,6 @@ class TechfiyController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      // Cek apakah Admin sudah mulai mengisi daftar NIM di koleksi allowed_nim
       if (role == AppRole.mahasiswa) {
         final anyWhitelist = await _firestore
             .collection('allowed_nim')
@@ -187,7 +201,6 @@ class TechfiyController extends ChangeNotifier {
       final uid = credential.user!.uid;
       await credential.user!.updateDisplayName(cleanName);
 
-      // Jika Admin sebelumnya sudah membuatkan data role untuk email ini, hormati role dari Admin
       final preReg = await _findPreRegisteredUser(cleanEmail);
       AppRole resolvedRole = role;
       if (preReg != null && preReg['role'] != null) {
@@ -212,7 +225,6 @@ class TechfiyController extends ChangeNotifier {
         'updatedAt': FieldValue.serverTimestamp(),
       });
 
-      // Hapus dokumen sementara berbasis email jika sebelumnya dibuat oleh Admin
       if (preReg != null) {
         await _firestore
             .collection('users')
@@ -221,7 +233,6 @@ class TechfiyController extends ChangeNotifier {
             .catchError((_) {});
       }
 
-      // Tandai NIM sebagai sudah diklaim jika ada di koleksi allowed_nim
       if (resolvedRole == AppRole.mahasiswa && cleanIdentity.isNotEmpty) {
         final nimRef = _firestore.collection('allowed_nim').doc(cleanIdentity);
         final nimSnap = await nimRef.get();
@@ -236,6 +247,7 @@ class TechfiyController extends ChangeNotifier {
       }
 
       currentUser = profile;
+      quizResults.clear();
       _recordActivity(
         type: ActivityType.profileUpdated,
         titleId:
@@ -315,6 +327,8 @@ class TechfiyController extends ChangeNotifier {
         }
         currentUser = profile;
       }
+
+      await _loadUserQuizResultsFromFirestore(uid);
 
       _recordActivity(
         type: ActivityType.profileUpdated,
@@ -399,6 +413,8 @@ class TechfiyController extends ChangeNotifier {
         currentUser = profile;
       }
 
+      await _loadUserQuizResultsFromFirestore(uid);
+
       _recordActivity(
         type: ActivityType.profileUpdated,
         titleId:
@@ -462,7 +478,6 @@ class TechfiyController extends ChangeNotifier {
     }
   }
 
-  /// Tetap dipertahankan agar kompatibel jika ada pemanggilan lama
   void login({
     required AppRole role,
     required String name,
@@ -510,6 +525,7 @@ class TechfiyController extends ChangeNotifier {
       );
     }
     currentUser = null;
+    quizResults.clear();
     notifyListeners();
     try {
       await _auth.signOut();
@@ -558,15 +574,185 @@ class TechfiyController extends ChangeNotifier {
     });
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> streamAllowedNims() {
+  Stream<FirestoreQuerySnapshot> streamAllowedNims() {
     return _firestore
         .collection('allowed_nim')
         .orderBy('createdAt', descending: true)
         .snapshots();
   }
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> streamAllUsers() {
+  Stream<FirestoreQuerySnapshot> streamAllUsers() {
     return _firestore.collection('users').snapshots();
+  }
+
+  // ===========================================================================
+  // QUIZ PRETEST & POSTTEST (25 SOAL/BAB, 1X PENGERJAAN + FIRESTORE SYNC)
+  // ===========================================================================
+
+  List<CourseChapter> chaptersForCourse(String courseCode) {
+    final matched = chapters.where((c) => c.courseCode == courseCode).toList();
+    if (matched.isNotEmpty) return matched;
+    return InitialTechfiyData.chapters()
+        .where((c) => c.courseCode == courseCode)
+        .toList();
+  }
+
+  String quizAttemptKey({
+    required bool isPosttest,
+    required String courseCode,
+    required String chapterId,
+  }) {
+    return '${isPosttest ? 'post' : 'pre'}_${courseCode}_$chapterId';
+  }
+
+  QuizAttemptResult? getQuizResult({
+    required bool isPosttest,
+    required String courseCode,
+    required String chapterId,
+  }) {
+    return quizResults[quizAttemptKey(
+      isPosttest: isPosttest,
+      courseCode: courseCode,
+      chapterId: chapterId,
+    )];
+  }
+
+  Future<void> _loadUserQuizResultsFromFirestore(String uid) async {
+    if (uid.isEmpty || uid.startsWith('user_')) return;
+    try {
+      final snap = await _firestore
+          .collection('users')
+          .doc(uid)
+          .collection('quiz_results')
+          .get();
+      quizResults.clear();
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final courseCode = (data['courseCode'] ?? '').toString();
+        final chapterId = (data['chapterId'] ?? '').toString();
+        final isPosttest = data['isPosttest'] == true;
+        final rawAnswers =
+            data['selectedAnswers'] as List<dynamic>? ?? const [];
+        final selectedAnswers = rawAnswers
+            .map((e) => (e as num?)?.toInt() ?? 0)
+            .toList();
+
+        final courseMatches = TechfiyCourseMeta.defaultCourses.where(
+          (c) => c.code == courseCode,
+        );
+        final chapterMatches = chaptersForCourse(
+          courseCode,
+        ).where((ch) => ch.id == chapterId);
+        if (courseMatches.isEmpty || chapterMatches.isEmpty) continue;
+
+        final course = courseMatches.first;
+        final chapter = chapterMatches.first;
+        final questions = InitialTechfiyData.generateChapterQuestions(
+          courseCode: course.code,
+          courseNameId: course.nameId,
+          courseNameEn: course.nameEn,
+          chapter: chapter,
+          isPosttest: isPosttest,
+        );
+
+        final key = quizAttemptKey(
+          isPosttest: isPosttest,
+          courseCode: courseCode,
+          chapterId: chapterId,
+        );
+        final correctCount = (data['correctCount'] as num?)?.toInt() ?? 0;
+        final score = (data['score'] as num?)?.toInt() ?? 0;
+        final ts = data['completedAt'];
+        final completedAt = ts is Timestamp ? ts.toDate() : DateTime.now();
+
+        quizResults[key] = QuizAttemptResult(
+          attemptKey: key,
+          courseCode: courseCode,
+          chapterId: chapterId,
+          isPosttest: isPosttest,
+          questions: questions,
+          selectedAnswers: selectedAnswers,
+          correctCount: correctCount,
+          score: score,
+          completedAt: completedAt,
+        );
+      }
+      notifyListeners();
+    } catch (_) {
+      // Tetap gunakan state lokal jika sedang offline
+    }
+  }
+
+  void submitQuizAttempt({
+    required bool isPosttest,
+    required String courseCode,
+    required String courseNameId,
+    required String courseNameEn,
+    required CourseChapter chapter,
+    required List<QuizQuestion> questions,
+    required List<int> selectedAnswers,
+    required int xpReward,
+  }) {
+    final key = quizAttemptKey(
+      isPosttest: isPosttest,
+      courseCode: courseCode,
+      chapterId: chapter.id,
+    );
+    if (quizResults.containsKey(key)) return;
+
+    var correctCount = 0;
+    for (var i = 0; i < questions.length; i++) {
+      if (i < selectedAnswers.length &&
+          selectedAnswers[i] == questions[i].correctIndex) {
+        correctCount++;
+      }
+    }
+    final score = questions.isEmpty
+        ? 0
+        : ((correctCount / questions.length) * 100).round();
+
+    quizResults[key] = QuizAttemptResult(
+      attemptKey: key,
+      courseCode: courseCode,
+      chapterId: chapter.id,
+      isPosttest: isPosttest,
+      questions: questions,
+      selectedAnswers: List<int>.from(selectedAnswers),
+      correctCount: correctCount,
+      score: score,
+      completedAt: DateTime.now(),
+    );
+
+    final uid = currentUser?.id;
+    if (uid != null && uid.isNotEmpty && !uid.startsWith('user_')) {
+      _firestore
+          .collection('users')
+          .doc(uid)
+          .collection('quiz_results')
+          .doc(key)
+          .set({
+            'attemptKey': key,
+            'courseCode': courseCode,
+            'chapterId': chapter.id,
+            'chapterTitle': chapter.titleId,
+            'isPosttest': isPosttest,
+            'correctCount': correctCount,
+            'totalQuestions': questions.length,
+            'score': score,
+            'selectedAnswers': selectedAnswers,
+            'completedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true))
+          .catchError((_) {});
+    }
+
+    final label = isPosttest ? 'Posttest' : 'Pretest';
+    addXp(
+      xpReward,
+      titleId:
+          '$label $courseNameId (${chapter.titleId}) • Nilai $score ($correctCount/${questions.length})',
+      titleEn:
+          '$label $courseNameEn (${chapter.titleEn}) • Score $score ($correctCount/${questions.length})',
+    );
   }
 
   // ===========================================================================
@@ -822,6 +1008,6 @@ class TechfiyController extends ChangeNotifier {
     final now = DateTime.now();
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
-    return 'Aktivitas Umum â€¢ ${now.day}/${now.month} $hh:$mm';
+    return 'Aktivitas Umum • ${now.day}/${now.month} $hh:$mm';
   }
 }

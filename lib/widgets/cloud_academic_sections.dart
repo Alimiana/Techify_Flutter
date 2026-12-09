@@ -9,7 +9,6 @@ import 'assignment_upload_sheet.dart';
 import '../../widgets/cloud_academic_sections.dart';
 
 // Letakkan di dalam children: [...] pada halaman Tugas / Materi Mahasiswa:
-CloudAcademicFeedSection(controller: widget.controller),
 
 /// Widget Real-Time Daftar Materi & Tugas dari Cloud Firestore untuk Halaman Mahasiswa
 class CloudAcademicFeedSection extends StatelessWidget {
